@@ -134,7 +134,15 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
     var lastCheck = Date.distantPast
     var notice = ""
     var messageUntil = Date.distantPast
-    var validSensors = false
+    var hardwareIssue: HardwareIssue?
+    var validSensors: Bool { hardwareIssue == nil }
+    func canApply(_ source: TempSource) -> Bool {
+        guard validSensors, loaded != nil, abs(lastCheck.timeIntervalSinceNow) < 12,
+              let status = serviceStatus, status.clientActive == true,
+              let verification = status.verification, !verification.blocked,
+              status.mode != "releasing" else { return false }
+        return snapshot?.temperature(source) != nil
+    }
     var dirty: Bool { loaded != graph.curve }
 
     let page = NSView(frame: Panel.dashboardFrame)
@@ -370,7 +378,9 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         } catch {
             loaded = nil
             graph.curve.points = profiles["smart-balanced"] ?? []
-            message(error.localizedDescription)
+            if FileManager.default.fileExists(atPath: store.file.path) {
+                message(error.localizedDescription)
+            }
         }
         sync()
     }
@@ -428,14 +438,20 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
     func updateActions() {
         let online = abs(lastCheck.timeIntervalSinceNow) < 12
         undoButton.isEnabled = dirty || loaded == nil
-        applyButton.isEnabled = online && validSensors && loaded != nil && (dirty || loaded?.enabled == false)
-        mode.setEnabled(online && validSensors && loaded != nil,forSegment:1)
+        let ready = canApply(graph.curve.source)
+        applyButton.isEnabled = ready && (dirty || loaded?.enabled == false)
+        mode.setEnabled(ready, forSegment: 1)
         mode.setEnabled(loaded != nil,forSegment:0)
         if messageUntil > Date() { info.stringValue = notice }
+        else if let issue = hardwareIssue { info.stringValue = tr("仅监控 · %@", tr(issue.rawValue)) }
+        else if loaded == nil { info.stringValue = tr("仅监控 · 请安装配套服务或检查配置") }
         else if !online { info.stringValue = tr("风扇服务离线，请检查 fancurved") }
-        else if serviceStatus?.clientActive == nil { info.stringValue = tr("请更新后台服务，旧版退出后仍会调速") }
+        else if serviceStatus?.verification == nil { info.stringValue = tr("仅监控 · 请更新至配套的 2.3 服务") }
+        else if serviceStatus?.verification?.blocked == true {
+            info.stringValue = tr("调速验证失败，请查看风扇状态并切回系统自动")
+        }
+        else if snapshot?.temperature(graph.curve.source) == nil { info.stringValue = tr(HardwareIssue.source.rawValue) }
         else if serviceStatus?.mode == "error" { info.stringValue = tr("风扇控制异常，请查看「风扇状态」") }
-        else if !validSensors { info.stringValue = tr("风扇或温度读数不可用") }
         else if let start = awaitingResponseSince, Date().timeIntervalSince(start) >= 6 {
             info.stringValue = tr("风扇服务未响应，请查看「风扇状态」")
         }
@@ -445,7 +461,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
 
     func checkResponse(_ status: DaemonStatus?) {
         guard let start = awaitingResponseSince, let status, status.updated > start,
-              status.mode != "error", let loaded else { return }
+              status.mode != "error", status.mode != "releasing", let loaded else { return }
         if loaded.enabled {
             // Low temperatures and the spin-up delay can both legitimately report auto.
             guard status.mode != "auto" || status.message != "curve disabled" else { return }
@@ -461,7 +477,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
             if loaded != nil && dirty { message(tr("配置已在别处更新，请先点「还原」")) }
             else { reload() }
         }
-        if current == nil {
+        if current == nil && loaded != nil {
             message(tr("当前配置无法读取"))
             loaded = nil
         }
@@ -476,7 +492,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         let snap = hardware?.sensorSnapshot()
         snapshot = snap
         fans = hardware?.fans() ?? []
-        validSensors = snap?.hottest != nil && fans.validFans && hardware?.canControl == true
+        hardwareIssue = HardwareIssue.check(fans: fans, snapshot: snap, controls: hardware?.canControl == true)
         let online = abs(lastCheck.timeIntervalSinceNow) < 12
         if sampleHistory {
             if validSensors, let avg = snap?.cpuAvg, let hot = snap?.hottest {
@@ -517,6 +533,8 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         graph.target = online ? status?.targets.first : nil
         graph.needsDisplay = true
         switch online ? status?.mode : nil {
+        case "verifying": stateLabel.stringValue = tr("正在验证风扇响应")
+        case "releasing": stateLabel.stringValue = tr("正在交还系统调速")
         case "critical": stateLabel.stringValue = tr("高温全速")
         case "curve": stateLabel.stringValue = tr("%@  ·  %@调速", activeName, loaded?.source.label ?? "")
         case "auto":
@@ -524,6 +542,12 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
             else { stateLabel.stringValue = tr("系统自动") }
         case "error": stateLabel.stringValue = tr("控制异常")
         default: stateLabel.stringValue = tr("服务离线")
+        }
+        if !validSensors || loaded == nil || (online && status?.verification == nil) {
+            stateLabel.stringValue = tr("仅监控")
+        }
+        for (index, option) in TempSource.allCases.enumerated() {
+            source.item(at: index)?.isEnabled = snap?.temperature(option) != nil
         }
         updateActions()
         #if !CHECK
@@ -632,12 +656,12 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         window.makeFirstResponder(nil)
         var c = graph.curve
         c.enabled = true
-        guard validSensors, abs(lastCheck.timeIntervalSinceNow) < 12 else { sync(); return }
+        guard canApply(c.source) else { sync(); return }
         commit(c)
     }
 
     func commit(_ config: FanConfig, keepPreview:Bool = false) {
-        guard let previous = loaded else { return }
+        guard let previous = loaded, !config.enabled || canApply(config.source) else { sync(); return }
         powerRules.pending = nil
         do {
             try store.commit(config,replacing:previous)

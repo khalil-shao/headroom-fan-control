@@ -1,5 +1,5 @@
 #!/bin/bash
-# Optional clean install for a matching Mac without the existing fan service.
+# Clean install after a read-only hardware check.
 set -euo pipefail
 cd "$(dirname "$0")"
 label=local.fancurve.daemon
@@ -20,13 +20,17 @@ if launchctl print "system/$label" >/dev/null 2>&1; then
     echo "The fan service is already loaded." >&2
     exit 1
 fi
-if [[ "$(sysctl -n hw.model)" != "MacBookPro18,3" ]]; then
-    echo "This installer currently supports MacBookPro18,3 only." >&2
+if [[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" != 1 ]]; then
+    echo "Headroom requires Apple Silicon." >&2
+    exit 1
+fi
+if (( $(/usr/bin/sw_vers -productVersion | cut -d. -f1) < 14 )); then
+    echo "Headroom requires macOS 14 or later." >&2
     exit 1
 fi
 
 codesign --verify --strict build/fancurved
-build/fancurved sensors
+build/fancurved preflight
 umask 022
 if [[ ! -d /Library/PrivilegedHelperTools ]]; then
     install -d -m 755 -o root -g wheel /Library/PrivilegedHelperTools

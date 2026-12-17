@@ -18,7 +18,7 @@ struct SampleHardware {
     }
 
     var status: DaemonStatus {
-        DaemonStatus(updated: Date(), temp: 60, smoothedTemp: 60, percent: 43.6777, targets: [3200, 3402], mode: "curve", message: nil, clientActive: true)
+        DaemonStatus(updated: Date(), temp: 60, smoothedTemp: 60, percent: 43.6777, targets: [3200, 3402], mode: "curve", message: nil, clientActive: true, verification: ControlVerification())
     }
 }
 
@@ -70,6 +70,48 @@ private func checkController(_ config: FanConfig) {
     print("PASS: spin-up delay, raw GPU hotspot, sensor loss and system handoff")
 }
 
+private func checkCompatibility() {
+    let hardware = SampleHardware()
+    let pair = hardware.fans()
+    let snapshot = hardware.sensorSnapshot()
+    let cpuOnly = SensorSnapshot(cpuTemps: [64], gpuTemps: [])
+    precondition(HardwareIssue.check(fans: pair, snapshot: snapshot, controls: true) == nil)
+    precondition(HardwareIssue.check(fans: [pair[0]], snapshot: cpuOnly, controls: true) == nil)
+    precondition(HardwareIssue.check(fans: [], snapshot: snapshot, controls: false) == .noFans)
+    precondition(HardwareIssue.check(fans: pair, snapshot: nil, controls: false) == .unavailable)
+    precondition(HardwareIssue.check(fans: pair, snapshot: snapshot, controls: false) == .control)
+    precondition(HardwareIssue.check(fans: pair, snapshot: cpuOnly, controls: true, source: .gpuMax) == .source)
+    let missing = SensorSnapshot(cpuTemps: [], gpuTemps: [70])
+    precondition(HardwareIssue.check(fans: pair, snapshot: missing, controls: true) == .cpu)
+    let invalid = Fan(id: 0, actual: .nan, target: 0, min: 0, max: 0, manual: false)
+    precondition(HardwareIssue.check(fans: [invalid], snapshot: snapshot, controls: true) == .speed)
+    precondition(!SMCValue(key: "F0Tg", type: "ui8 ", bytes: [0]).accepts(6000))
+    precondition(!SMCValue(key: "F0Tg", type: "flt ", bytes: [0, 0]).accepts(6000))
+    precondition(SMCValue(key: "F0Tg", type: "fpe2", bytes: [0, 0]).accepts(6000))
+    let targets = pair.map(\.target)
+    var feedback = FanFeedback()
+    feedback.sent(targets)
+    precondition(feedback.check(pair) == .waiting)
+    feedback.sent(targets)
+    precondition(feedback.check(pair) == .matched)
+    let rejected = Fan(id: 1, actual: 3400, target: 2400, min: 1200, max: 6241, manual: true)
+    precondition(feedback.check([pair[0], rejected]) == .waiting)
+    feedback.sent(targets)
+    guard case .failed = feedback.check([pair[0], rejected]) else { fatalError("Missed target rejection") }
+    feedback = FanFeedback()
+    let stuck = Fan(id: 1, actual: 0, target: 3402, min: 1200, max: 6241, manual: true)
+    for _ in 1...5 {
+        feedback.sent(targets)
+        precondition(feedback.check([pair[0], stuck]) == .waiting)
+    }
+    feedback.sent(targets)
+    guard case .failed = feedback.check([pair[0], stuck]) else { fatalError("Missed stalled fan") }
+    feedback = FanFeedback()
+    feedback.sent(targets)
+    guard case .failed = feedback.check([pair[0]]) else { fatalError("Missed fan loss") }
+    print("PASS: capability checks, missing sensors, encoding limits, target rejection, fan stall and loss")
+}
+
 func runChecks(_ panel: Panel) {
     do {
         try FileManager.default.createDirectory(at: SampleHardware.directory, withIntermediateDirectories: false)
@@ -98,11 +140,24 @@ func runChecks(_ panel: Panel) {
         actual.enabled = true
         try JSONEncoder().encode(actual).write(to: panel.store.file)
         checkController(actual)
+        checkCompatibility()
         panel.showEditor()
         let g = panel.graph
         let image = panel.page
         image.layoutSubtreeIfNeeded()
         precondition(panel.validSensors && !panel.dirty && panel.loaded == actual)
+        precondition(panel.diagnostics.report.contains("Fans: 2"))
+        precondition(panel.diagnostics.report.contains("Fan control: untested"))
+        panel.serviceStatus?.verification?.failure = "Fan 2 rejected mode or target RPM"
+        panel.updateActions()
+        precondition(!panel.mode.isEnabled(forSegment: 1) && panel.mode.isEnabled(forSegment: 0))
+        precondition(panel.quickMenu().item(withTitle: "全速")?.isEnabled == false)
+        precondition(panel.diagnostics.report.contains("Failure: Fan 2"))
+        panel.refresh()
+        panel.hardwareIssue = .noFans
+        panel.updateActions()
+        precondition(!panel.applyButton.isEnabled && panel.info.stringValue.contains("仅监控"))
+        panel.refresh()
         let initialSize = image.frame.size
         let chartHeight = g.area.height
         let historyHeight = panel.historyPlot.frame.height

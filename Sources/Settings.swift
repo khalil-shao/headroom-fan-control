@@ -45,7 +45,7 @@ extension Panel {
     }
 
     func detectPower(_ source: PowerKind?, online: Bool) {
-        let ready = online && loaded != nil && validSensors && !dirty && !(window.firstResponder is NSTextView) && NSApp.modalWindow == nil
+        let ready = online && canApply(loaded?.source ?? .smart) && !dirty && !(window.firstResponder is NSTextView) && NSApp.modalWindow == nil
         guard let newSource = powerRules.changed(to:source, ready:ready),
               let name = preferences.string(forKey:newSource.rawValue),
               let points = profiles[name], var draft = loaded, draft.enabled else { return }
@@ -262,11 +262,12 @@ final class FanStatusWindow: AuxiliaryWindow {
     private let state = NSTextField(labelWithString: "")
     private let target = NSTextField(labelWithString: "")
     private let readings = NSTextField(labelWithString: "")
+    private let verification = NSTextField(labelWithString: "")
     private let fans: [NSTextField]
 
     init(panel: Panel) {
         fans = (0..<max(1, panel.fans.count)).map { _ in NSTextField(labelWithString: "") }
-        super.init(panel: panel, title: tr("风扇状态"), height: 295 + 34 * CGFloat(fans.count), autosaveName: "HeadroomFanStatus\(fans.count)")
+        super.init(panel: panel, title: tr("风扇状态"), height: 329 + 34 * CGFloat(fans.count), autosaveName: "HeadroomCompatibility\(fans.count)")
         layoutControls()
     }
 
@@ -277,19 +278,20 @@ final class FanStatusWindow: AuxiliaryWindow {
         place(service, 26, 45, 440, 23)
         place(state, 26, 75, 440, 23)
         place(target, 26, 105, 440, 23)
-        divider(142)
-        label(tr("实时读数"), 160, bold: true)
-        place(readings, 26, 192, 440, 23)
+        place(verification, 26, 135, 440, 23)
+        divider(176)
+        label(tr("实时读数"), 194, bold: true)
+        place(readings, 26, 226, 440, 23)
         for (index, field) in fans.enumerated() {
-            place(field, 26, 230 + 34 * CGFloat(index), 440, 23)
+            place(field, 26, 264 + 34 * CGFloat(index), 440, 23)
         }
-        for field in [service, state, target, readings] + fans {
+        for field in [service, state, target, verification, readings] + fans {
             field.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
             field.lineBreakMode = .byTruncatingTail
         }
-        let copy = NSButton(title: tr("复制状态"), target: self, action: #selector(copyStatus))
+        let copy = NSButton(title: tr("复制兼容性报告"), target: self, action: #selector(copyStatus))
         copy.bezelStyle = .rounded
-        place(copy, 347, 240 + 34 * CGFloat(fans.count), 120, 32)
+        place(copy, 287, 274 + 34 * CGFloat(fans.count), 180, 32)
         sync()
     }
 
@@ -305,12 +307,16 @@ final class FanStatusWindow: AuxiliaryWindow {
         service.stringValue = status == nil ? tr("●  离线    请检查后台服务") :
             tr("●  在线    %d 秒前更新    ·    %@", Int(age), owner.stateLabel.stringValue)
         service.textColor = status != nil && status?.mode != "error" ? accent : .systemOrange
-        if status?.mode == "error" { state.stringValue = status?.message ?? tr("风扇服务异常") }
+        if let issue = owner.hardwareIssue { state.stringValue = tr("仅监控 · %@", tr(issue.rawValue)) }
+        else if status?.mode == "error" { state.stringValue = status?.message ?? tr("风扇服务异常") }
         else {
             let mode = owner.loaded?.source.label ?? "—"
             state.stringValue = tr("温度来源  %@     ·     调速比例  %@", mode, status?.percent.map { String(format: "%.2f%%", $0) } ?? "—")
         }
         state.toolTip = state.stringValue
+        let result = status?.verification ?? ControlVerification()
+        verification.stringValue = tr("调速验证  %@     ·     系统接管  %@", result.control.label, result.handoff.label)
+        verification.textColor = result.blocked ? .systemOrange : .labelColor
         func degrees(_ value: Double?) -> String { value.map { String(format: "%.1f °C", $0) } ?? "—" }
         let speeds = status?.targets ?? []
         let rpm = speeds.isEmpty ? "—" : speeds.map { String(format: "%.0f", $0) }.joined(separator: " / ") + " RPM"
@@ -329,11 +335,38 @@ final class FanStatusWindow: AuxiliaryWindow {
         }
     }
 
-    @objc private func copyStatus() {
-        let system = "\(Hardware.model) · macOS \(ProcessInfo.processInfo.operatingSystemVersionString)"
+    var report: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-        let lines = ["Headroom \(version) · \(system)"] + ([service, state, target, readings] + fans).map(\.stringValue)
-        let text = lines.joined(separator: "\n")
+        let status = abs(owner.lastCheck.timeIntervalSinceNow) < 12 ? owner.serviceStatus : nil
+        let checks = status?.verification ?? ControlVerification()
+        var lines = [
+            "Headroom \(version)",
+            "Model: \(Hardware.model)",
+            "Chip: \(Hardware.chip)",
+            "macOS: \(ProcessInfo.processInfo.operatingSystemVersionString)",
+            "Fans: \(owner.fans.count)",
+            "CPU sensors: \(owner.snapshot?.cpuTemps.count ?? 0)",
+            "GPU sensors: \(owner.snapshot?.gpuTemps.count ?? 0)",
+            "Read-only check: \(owner.hardwareIssue.map { AppLanguage.english.text($0.rawValue) } ?? "passed")",
+            "Service: \(status?.mode ?? "offline")",
+            "Fan control: \(checks.control.rawValue)",
+            "System handoff: \(checks.handoff.rawValue)"
+        ]
+        for fan in owner.fans {
+            let mode = fan.manual ? "manual" : "auto"
+            lines.append(String(format: "Fan %d: %.0f–%.0f RPM, actual %.0f, target %.0f, %@",
+                                fan.id + 1, fan.min, fan.max, fan.actual, fan.target, mode))
+        }
+        if let failure = checks.failure {
+            lines.append("Failure: " + failure)
+        } else if status?.mode == "error", let message = status?.message {
+            lines.append("Service error: " + message)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    @objc private func copyStatus() {
+        let text = report
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }

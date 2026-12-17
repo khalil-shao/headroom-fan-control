@@ -4,7 +4,7 @@ English and Chinese reports are welcome. 欢迎使用中文或英文提交反馈
 
 ## Reproduce a problem
 
-Include the Headroom version, macOS version, model identifier from `sysctl -n hw.model`, selected curve and temperature source. Describe what you expected, what happened and how to reproduce it. Include the Headroom service version. Redact personal curve names and account paths in screenshots. For hardware reports include fan count and RPM ranges from **Fan Status → Copy Status** or the read-only `./build/fancurved sensors` command.
+Include the Headroom version, macOS version, model identifier from `sysctl -n hw.model`, selected curve and temperature source. Describe what you expected, what happened and how to reproduce it. Include the Headroom service version. Redact personal curve names and account paths in screenshots. For hardware reports include fan count and RPM ranges from **Fan Status → Copy Hardware Report** or the read-only `./build/fancurved sensors` command.
 
 ## Check a change
 
@@ -12,7 +12,7 @@ Run `./build.sh check` and `./build.sh` in a macOS desktop session. Tests exerci
 
 - For UI changes, check both languages and keep the keys and format placeholders in the two `Resources/*.lproj/Localizable.strings` files aligned.
 - For control changes, add a deterministic example in `Tests/Check.swift` for the affected transition. Describe when the service returns control to macOS.
-- For device support, include read-only observations first. The installer currently targets `MacBookPro18,3`.
+- For device support, include read-only observations first. Include the fan control and system handoff results, marking any untested steps.
 
 In a pull request, include the behavior change, checks run, and which hardware paths you verified. Keep generated builds, history and personal configuration out of commits.
 

@@ -59,16 +59,31 @@ extension Array where Element == Fan {
 /// Tp* / Te* / Ts* / Tm* = CPU core clusters (Te = M1–M4 efficiency cores), Tg* = GPU. Keys ending in "P" in the Ts range
 /// (Ts0P, Ts1P) are chassis/palm-rest sensors, not the die, so they're excluded.
 public final class Hardware {
-    static let model: String = {
+    private static func systemString(_ key: String) -> String {
         var length = 0
-        guard sysctlbyname("hw.model", nil, &length, nil, 0) == 0, length > 0 else { return "?" }
+        guard sysctlbyname(key, nil, &length, nil, 0) == 0, length > 0 else { return "?" }
         var buffer = [CChar](repeating: 0, count: length)
-        guard sysctlbyname("hw.model", &buffer, &length, nil, 0) == 0 else { return "?" }
+        guard sysctlbyname(key, &buffer, &length, nil, 0) == 0 else { return "?" }
         return String(cString: buffer)
-    }()
+    }
+
+    static let model = systemString("hw.model")
+    static let chip = systemString("machdep.cpu.brand_string")
 
     var canControl: Bool {
-        fanCount > 0 && (0..<fanCount).allSatisfy { smc.readDouble(modeKey($0)) != nil }
+        guard fanCount > 0, let count = smc.readDouble("FNum"), count == Double(fanCount) else { return false }
+        if hasFtst && !validSwitch("Ftst") { return false }
+        return (0..<fanCount).allSatisfy { index in
+            guard validSwitch(modeKey(index)),
+                  let maxRPM = smc.readDouble("F\(index)Mx"),
+                  let target = try? smc.read("F\(index)Tg") else { return false }
+            return target.accepts(maxRPM)
+        }
+    }
+
+    private func validSwitch(_ key: String) -> Bool {
+        guard let value = try? smc.read(key), value.accepts(1) else { return false }
+        return value.double == 0 || value.double == 1
     }
 
     public let smc: SMC
@@ -76,7 +91,7 @@ public final class Hardware {
     public let gpuKeys: [String]
     public let fanCount: Int
     /// "F0md" on M5, "F0Md" on M1–M4.
-    private let lowerModeKey: Bool
+    private let modeKeys: [String]
     /// M1–M4 need Ftst=1 before thermalmonitord lets go of the fans; M5 has no Ftst key.
     private let hasFtst: Bool
 
@@ -93,11 +108,14 @@ public final class Hardware {
         // SMC fan keys reserve one digit for the fan index.
         let count = smc.readDouble("FNum") ?? 0
         fanCount = (1...10).contains(count) && count.rounded() == count ? Int(count) : 0
-        lowerModeKey = (try? smc.read("F0md")) != nil
+        modeKeys = (0..<fanCount).map { index in
+            let lower = "F\(index)md"
+            return smc.readDouble(lower) != nil ? lower : "F\(index)Md"
+        }
         hasFtst = (try? smc.read("Ftst")) != nil
     }
 
-    private func modeKey(_ i: Int) -> String { lowerModeKey ? "F\(i)md" : "F\(i)Md" }
+    private func modeKey(_ i: Int) -> String { modeKeys[i] }
 
     #if SERVICE
     private func writeRetrying(_ key: String, _ value: Double, attempts: Int, delay: useconds_t = 100_000) throws {
@@ -138,8 +156,11 @@ public final class Hardware {
     // MARK: control (root only)
 
     public func setManual(fan i: Int, rpm: Double) throws {
+        guard modeKeys.indices.contains(i), let minRPM = smc.readDouble("F\(i)Mn"),
+              let maxRPM = smc.readDouble("F\(i)Mx"), rpm >= minRPM, rpm <= maxRPM,
+              validSwitch(modeKey(i)) else { throw SMCError.badType("F\(i)Tg", "invalid fan limits or mode") }
         guard AppSession.isActive() else { throw CancellationError() }
-        if (smc.readDouble(modeKey(i)) ?? 0) != 1 { try unlock(fan: i) }
+        if smc.readDouble(modeKey(i)) != 1 { try unlock(fan: i) }
         try writeRetrying("F\(i)Tg", rpm, attempts: 10, delay: 50_000)
     }
 

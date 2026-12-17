@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 app="build/Headroom.app"
 mkdir -p build
-core=(Sources/Language.swift Sources/Config.swift Sources/SMC.swift Sources/Hardware.swift Sources/FanController.swift)
+core=(Sources/Language.swift Sources/Config.swift Sources/SMC.swift Sources/Hardware.swift Sources/Compatibility.swift Sources/FanController.swift)
 flags=(-target arm64-apple-macosx14.0 -framework IOKit)
 if [[ "${1:-}" == check ]]; then
     swiftc "${flags[@]}" -D CHECK Sources/*.swift Tests/Check.swift -o build/check

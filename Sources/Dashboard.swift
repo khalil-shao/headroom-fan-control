@@ -236,7 +236,7 @@ extension Panel {
         for name in names {
             let item = entry(Library.label(name),#selector(quickChoose(_:)))
             item.representedObject = name
-            item.isEnabled = validSensors && loaded != nil && abs(lastCheck.timeIntervalSinceNow) < 12
+            item.isEnabled = canApply(loaded?.source ?? .smart)
             item.state = loaded?.enabled == true && matching(loaded) == name ? .on : .off
         }
         menu.addItem(.separator())
@@ -305,7 +305,7 @@ extension Panel {
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         guard let name = sender.representedObject as? String, let points = profiles[name],
-              validSensors, abs(lastCheck.timeIntervalSinceNow) < 12 else { return }
+              canApply(draft.source) else { return }
         draft.points = points
         draft.enabled = true
         editingName = name

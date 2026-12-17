@@ -8,13 +8,20 @@ A menu bar fan controller for Apple Silicon Macs. Draw a temperature-to-speed cu
 
 ## Hardware and status
 
-**Experimental release.** The build targets Apple Silicon and macOS 14 or later. The service installer accepts **MacBookPro18,3** only. Run `sysctl -n hw.model` to check your model.
+**Experimental release for Apple Silicon and macOS 14+.** Headroom 2.3 checks hardware capabilities at installation. Any fan-equipped Apple Silicon Mac can try the read-only check. Open the app to monitor available sensors even if fan control is unavailable.
 
-Headroom 2.0 has driven two fans with different RPM targets on a MacBookPro18,3 running macOS 27.2.1. Single- and three-fan configurations have been tested in simulation. A clean installation and additional models await hardware testing.
+| Mac | Fan control | Return to macOS |
+| --- | --- | --- |
+| MacBookPro18,3 · M1 Pro · macOS 27.2.1 · two fans | Verified on hardware | Verified on hardware |
+| Other fan-equipped Apple Silicon MacBook Pro, Mac mini, Mac Studio and iMac models | Eligible for detection, awaiting hardware reports | Awaiting hardware reports |
+| Fanless Macs | Monitoring only | macOS manages cooling |
+| Intel Macs | Outside the arm64 build | — |
+
+Single- and three-fan calculations have passed simulation. A clean install on a new Mac still needs testing. To share results, open **Fan Status → Copy Hardware Report**, review the text and paste it into a [hardware report](https://github.com/khalil-shao/headroom-fan-control/issues/new?template=hardware.md).
 
 ## Download
 
-Download `Headroom-2.2.0-macOS-arm64.zip` from [Releases](https://github.com/khalil-shao/headroom-fan-control/releases/tag/v2.2.0). Extract the archive and open its folder in Terminal. The app and matching service are in `build/`. Follow [First run](#first-run) below. The binaries use ad hoc signatures and have no Apple notarization. macOS may block them. You can also build from source.
+Download `Headroom-2.3.0-macOS-arm64.zip` from [Releases](https://github.com/khalil-shao/headroom-fan-control/releases/tag/v2.3.0). Extract the archive and open its folder in Terminal. The app and matching service are in `build/`. Follow [First run](#first-run) below. The binaries use ad hoc signatures and have no Apple notarization. macOS may block them. You can also build from source.
 
 ## Build and test
 
@@ -31,8 +38,10 @@ The tests use simulated sensors, isolated preferences and temporary files. The b
 
 1. Run `./build/fancurved sensors` to inspect temperatures and fan limits. Check that all fans report plausible minimum and maximum speeds. Quit other fan controllers.
 2. For a **fresh installation**, review [the installer](install-service.sh) and run `sudo ./install-service.sh`. This installs a root launch daemon for fan writes and starts in **System Auto**. The installer stops if it detects existing FanCurve files or a running service.
-3. Headroom 2.2 requires its matching service for automatic handoff on exit. If upgrading from FanCurve or an earlier Headroom service, see [service replacement](docs/Service.md) before installation.
+3. Headroom 2.3 requires the matching service to verify fan response and handoff. If upgrading from FanCurve or an earlier Headroom service, see [service replacement](docs/Service.md) before installation.
 4. Open `build/Headroom.app`. Click **Fan Status** to check the service and each fan. Preview **Balanced** with **Smart**, then click **Apply Curve** when ready.
+
+When the curve first takes control, the service checks each fan’s mode, target and measured RPM. It briefly returns control to macOS to verify handoff when temperatures allow. A failed control check triggers a handoff and pauses manual writes. Check **Fan Status**, then select **System Auto** to reset the failure before trying again. [Verification details](docs/Service.md)
 
 **Quit Headroom to return the fans to macOS.** Closing the window keeps Headroom active in the menu bar. Opening the app again resumes the last applied mode. Select **System Auto** and verify all fans show **System** before switching controllers or uninstalling. [Service paths and removal](docs/Service.md)
 

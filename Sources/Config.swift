@@ -82,6 +82,7 @@ public struct DaemonStatus: Codable, Equatable {
     public var mode: String
     public var message: String?
     public var clientActive: Bool?
+    var verification: ControlVerification?
 }
 
 // The app holds an exclusive kernel lock for its lifetime. Closing the last

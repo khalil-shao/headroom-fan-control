@@ -12,11 +12,21 @@ The menu bar app holds a file lock and refreshes its timestamp. On quit, crash o
 
 菜单栏应用在运行时持有文件锁，并定期更新时间戳。正常退出、崩溃或强制结束时，系统会释放文件锁。后台每两秒检查一次，发现锁已释放或超过 15 秒没有更新时，尝试交还 macOS，核对各风扇模式并在失败时重试。交还成功后，服务等待应用重新连接。重新打开应用或恢复响应后，会恢复上次已应用的模式和启动延迟。只关闭窗口时应用仍在运行。
 
+## Hardware verification · 硬件验证
+
+Run `./build/fancurved sensors` as a normal user for a read-only report. The installer runs `./build/fancurved preflight`, which also requires automatic control. Both checks need a CPU temperature, plausible fan limits and RPM readings, and supported mode and target formats for every fan. GPU control requires an available GPU reading.
+
+普通用户可执行 `./build/fancurved sensors` 查看只读报告。安装脚本执行的 `./build/fancurved preflight` 还要求风扇处于系统自动模式。两项检查均要求 CPU 温度可用，所有风扇的转速、范围和控制接口可用。使用 GPU 温度调速时还需能读取 GPU 温度。
+
+On each two-second tick the service checks the previous request. Two consecutive matches verify control. Two consecutive mode or target mismatches (over 50 RPM), six consecutive speed misses, or a write failure trigger a return to macOS. For spin-up, measured RPM may match any of the three most recent targets within 200 RPM or 10%, whichever is greater. The first handoff test waits for the hotspot to fall below both 85°C and the critical threshold minus 5°C. A pending handoff is retried. Select System Auto and wait for confirmation before retrying a failed curve.
+
+服务每两秒核对上一轮指令，连续两轮符合要求即通过调速验证。模式或目标异常连续两轮（目标误差超过 50 RPM）、实际转速连续六轮偏差过大或写入失败时，服务尝试交还系统。考虑风扇加减速延迟，实际转速可匹配最近三轮目标中的任意一个，允许偏差取 200 RPM 和目标值 10% 中较大者。首次接管测试会等到热点低于 85°C 且低于紧急阈值至少 5°C 时执行。交还过程未完成时服务会重试。调速失败后，选择「系统自动」并等待确认后再试。
+
 ## Compatibility · 兼容性
 
-Headroom 2.2 uses the same file locations and launchd label as FanCurve. Use the Headroom 2.2 service, app and curves together. For an upgrade, first select System Auto in the old app and verify that every fan has returned to automatic control. Back up your configuration, quit the old app and remove its service using its own removal instructions. Move the old configuration directory to a backup before running the fresh installer.
+Headroom 2.3 uses the same file locations and launchd label as FanCurve. Use the Headroom 2.3 service, app and curves together. For an upgrade, first select System Auto in the old app and verify that every fan has returned to automatic control. Back up your configuration, quit the old app and remove its service using its own removal instructions. Move the old configuration directory to a backup before running the fresh installer.
 
-Headroom 2.2 沿用 FanCurve 的文件位置与服务名。应用、服务和曲线需要配套使用。升级时，在旧应用选择系统自动，核对所有风扇都已交还系统。备份配置后退出旧应用，按原项目说明卸载旧服务，移走旧配置目录后再运行安装脚本。
+Headroom 2.3 沿用 FanCurve 的文件位置与服务名。应用、服务和曲线需要配套使用。升级时，在旧应用选择系统自动，核对所有风扇都已交还系统。备份配置后退出旧应用，按原项目说明卸载旧服务，移走旧配置目录后再运行安装脚本。
 
 For each fan, the target is `min + (max − min) × percent / 100`, rounded to the nearest RPM. A point with `"percent": null` requests system control. The first numeric point defines the start temperature. After activation, the controller holds the minimum speed through a 3°C cooldown band. Critical temperature immediately requests every fan’s maximum. Invalid readings or a failed write trigger a handoff to macOS.
 

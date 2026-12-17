@@ -51,6 +51,18 @@ public struct SMCValue {
     public let type: String
     public let bytes: [UInt8]
 
+    // Mirror the encodings supported by write(_:value:) without writing during discovery.
+    func accepts(_ value: Double) -> Bool {
+        guard value.isFinite, value >= 0 else { return false }
+        switch type {
+        case "flt ": return bytes.count == 4
+        case "ui8 ": return bytes.count == 1 && value <= 255
+        case "ui16": return bytes.count == 2 && value <= 65535
+        case "fpe2": return bytes.count == 2 && value <= 16383.75
+        default: return false
+        }
+    }
+
     /// Numeric interpretation of the common SMC data types.
     public var double: Double? {
         switch type {
@@ -149,7 +161,11 @@ public final class SMC {
 
     #endif
 
-    public func keyCount() -> Int { Int(readDouble("#KEY") ?? 0) }
+    public func keyCount() -> Int {
+        guard let count = readDouble("#KEY"), (1...65535).contains(count),
+              count.rounded() == count else { return 0 }
+        return Int(count)
+    }
 
     public func key(at index: Int) -> String? {
         lock.lock(); defer { lock.unlock() }

@@ -26,7 +26,10 @@ enum AppLanguage: String, CaseIterable {
     }()
 
     private static func resources(for language: AppLanguage) -> Bundle {
-        #if CHECK
+        #if SERVICE
+        let root = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+            .appendingPathComponent("Headroom.app/Contents/Resources")
+        #elseif CHECK
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Resources")
         #else
         let root = Bundle.main.resourceURL ?? Bundle.main.bundleURL

@@ -14,10 +14,10 @@ do { hw = try Hardware() } catch { fail("cannot open SMC: \(error)") }
 let args = CommandLine.arguments.dropFirst()
 
 switch args.first {
-case "sensors":
+case "sensors", "preflight":
     let fans = hw.fans()
     print("Model:", Hardware.model, "macOS:", ProcessInfo.processInfo.operatingSystemVersionString)
-    print("Fans:", fans.count)
+    print("Chip:", Hardware.chip, "Fans:", fans.count)
     print("CPU sensors (\(hw.cpuKeys.count)):", hw.cpuKeys.joined(separator: " "))
     print("GPU sensors (\(hw.gpuKeys.count)):", hw.gpuKeys.joined(separator: " "))
     let snapshot = hw.sensorSnapshot()
@@ -26,8 +26,11 @@ case "sensors":
         print(String(format: "Fan %d: %.0f rpm (target %.0f, range %.0f–%.0f, %@)",
                      fan.id + 1, fan.actual, fan.target, fan.min, fan.max, fan.manual ? "manual" : "auto"))
     }
-    guard fans.validFans, snapshot.hottest != nil, hw.canControl else {
-        fail("Fan control unavailable. Check temperature, speed ranges and mode keys.")
+    if let issue = HardwareIssue.check(fans: fans, snapshot: snapshot, controls: hw.canControl) {
+        fail("Monitoring only. " + AppLanguage.english.text(issue.rawValue))
+    }
+    if args.first == "preflight" && !hw.automatic {
+        fail("Return every fan to macOS control before installing Headroom.")
     }
     print("Read-only checks passed. Manual control requires hardware verification.")
     exit(0)
@@ -42,7 +45,7 @@ case "run", nil:
     break
 
 default:
-    fail("usage: fancurved [run | sensors | auto]")
+    fail("usage: fancurved [run | sensors | preflight | auto]")
 }
 
 // MARK: - daemon loop
@@ -61,29 +64,47 @@ var config = Paths.loadConfig()
 // After a service restart, check for leftover manual control once. Once released,
 // leave the hardware alone while the app is absent.
 var releasePending = true
+var releaseAttempts = 0
+var feedback = FanFeedback()
+var verification = ControlVerification()
+var testingHandoff = false
 
 @discardableResult
 func handBack(_ reason: String) -> Bool {
+    let wasControlling = controller.active || testingHandoff || verification.handoff == .checking
     if !hw.automatic { hw.setAllAuto() }
     releasePending = !hw.automatic
-    if controller.active || releasePending {
+    releaseAttempts = releasePending ? releaseAttempts + 1 : 0
+    if wasControlling {
+        verification.handoff = releasePending ? .checking : .passed
+    }
+    if releaseAttempts >= 3 {
+        verification.handoff = .failed
+        verification.failure = "Could not return every fan to macOS"
+    }
+    if releaseAttempts == 1 || controller.active {
         log(releasePending ? "handoff pending (\(reason))" : "fans → macOS (\(reason))")
     }
-    controller.reset()
+    feedback = FanFeedback()
+    if verification.control == .checking { verification.control = .untested }
+    if !testingHandoff || verification.blocked { controller.reset() }
+    if !releasePending || verification.blocked { testingHandoff = false }
     return !releasePending
 }
 
 func publish(_ status: DaemonStatus, clientActive: Bool) {
     var report = status
     report.clientActive = clientActive
+    report.verification = verification
     if releasePending {
-        report.mode = "error"
-        report.message = "Could not confirm system control. Retrying."
+        report.mode = releaseAttempts >= 3 ? "error" : "releasing"
+        report.message = "Waiting for system control"
     }
     Paths.save(report)
 }
 
 func suspendControl() {
+    testingHandoff = false
     if controller.active || releasePending { handBack("Headroom session ended") }
     controller = FanController(interval: interval, hysteresis: hysteresis)
     publish(DaemonStatus(updated: Date(), temp: nil, smoothedTemp: nil, percent: nil,
@@ -111,28 +132,71 @@ func reloadConfigIfChanged() {
     log("config loaded: enabled=\(config.enabled) source=\(config.source.rawValue) points=\(config.points.count)")
 }
 
+func showFailure(_ reason: String) {
+    publish(DaemonStatus(updated: Date(), temp: nil, smoothedTemp: nil, percent: nil,
+                         targets: [], mode: "error", message: reason), clientActive: true)
+}
+
+func blockControl(_ reason: String) {
+    log("control stopped: \(reason)")
+    verification.control = .failed
+    verification.failure = reason
+    handBack(reason)
+    showFailure(reason)
+}
+
 func tick() {
     guard AppSession.isActive() else {
         suspendControl()
         return
     }
     if releasePending && !handBack("retry") {
-        publish(DaemonStatus(updated: Date(), temp: nil, smoothedTemp: nil, percent: nil,
-                             targets: [], mode: "error", message: nil), clientActive: true)
+        showFailure("Waiting for system control")
         return
     }
     reloadConfigIfChanged()
+    // A rejected write must not trigger a new unlock every two seconds.
+    if verification.blocked {
+        guard !config.enabled && config.valid && hw.automatic else {
+            showFailure(verification.failure ?? "Fan verification failed")
+            return
+        }
+        verification = ControlVerification()
+    }
     let snapshot = hw.sensorSnapshot()
     let fans = hw.fans()
+    if config.enabled, let issue = HardwareIssue.check(fans: fans, snapshot: snapshot,
+                                                      controls: hw.canControl, source: config.source) {
+        if controller.active { blockControl(AppLanguage.english.text(issue.rawValue)) }
+        else { showFailure(AppLanguage.english.text(issue.rawValue)) }
+        return
+    }
     let wasActive = controller.active
-    let decision = controller.step(config: config, snapshot: snapshot, fans: hw.canControl ? fans : [])
-
+    let decision = controller.step(config: config, snapshot: snapshot, fans: fans)
+    var status = decision.status
     switch decision.action {
     case .handBack, .waitForSpinUp:
-        if wasActive || fans.contains(where: \.manual) {
-            handBack("automatic control")
+        if wasActive { handBack("automatic control") }
+    case .setManual(let targets, let mode):
+        switch feedback.check(fans) {
+        case .failed(let reason):
+            blockControl(reason)
+            return
+        case .matched:
+            verification.control = .passed
+            // Exercise handoff once, outside the hot range. Leave a full tick for macOS.
+            if verification.handoff == .untested, mode != "critical",
+               let hotspot = snapshot.hottest, hotspot < min(85, config.criticalTemp - 5) {
+                testingHandoff = true
+                handBack("first control check")
+                publish(DaemonStatus(updated: Date(), temp: status.temp, smoothedTemp: status.smoothedTemp,
+                                     percent: nil, targets: [], mode: "auto", message: "Testing handoff"),
+                        clientActive: true)
+                return
+            }
+        case .waiting:
+            break
         }
-    case .setManual(let targets, _):
         do {
             for (fan, rpm) in zip(fans, targets) {
                 try hw.setManual(fan: fan.id, rpm: rpm)
@@ -141,19 +205,19 @@ func tick() {
             suspendControl()
             return
         } catch {
-            handBack("write failed")
-            publish(DaemonStatus(updated: Date(), temp: decision.status.temp,
-                                 smoothedTemp: decision.status.smoothedTemp, percent: nil,
-                                 targets: [], mode: "error", message: "\(error)"), clientActive: true)
+            blockControl("Write failed: \(error)")
             return
         }
         guard AppSession.isActive() else {
             suspendControl()
             return
         }
+        feedback.sent(targets)
+        if verification.control == .untested { verification.control = .checking }
+        if verification.control == .checking && mode != "critical" { status.mode = "verifying" }
     }
     if let msg = decision.logMessage { log(msg) }
-    publish(decision.status, clientActive: true)
+    publish(status, clientActive: true)
 }
 
 try? FileManager.default.createDirectory(at: Paths.dir, withIntermediateDirectories: true)

@@ -8,13 +8,20 @@ Headroom 是为 Apple Silicon Mac 开发的菜单栏工具。你可以自己画�
 
 ## 适用机型与验证范围
 
-当前为实验版本，构建目标为 Apple Silicon 和 macOS 14 或更新版本。服务安装脚本仅接受 **MacBookPro18,3**。可用 `sysctl -n hw.model` 查看机型标识。
+**实验版本，适用于 Apple Silicon 和 macOS 14 及以上版本。** Headroom 2.3 按硬件能力判断能否安装服务。带风扇的 Apple Silicon Mac 都可以尝试只读检测。无法调速时，可打开应用查看可用的温度与转速读数。
 
-Headroom 2.0 已在 MacBookPro18,3（macOS 27.2.1）上实测两只风扇独立调速。单风扇和三风扇通过了模拟测试，其他机型和全新安装流程仍待实机验证。
+| 机型 | 风扇调速 | 交还 macOS |
+| --- | --- | --- |
+| MacBookPro18,3 · M1 Pro · macOS 27.2.1 · 双风扇 | 实机通过 | 实机通过 |
+| 其他带风扇的 Apple Silicon MacBook Pro、Mac mini、Mac Studio 与 iMac | 开放检测，待实测 | 待实测 |
+| 无风扇机型 | 仅监控 | 系统管理散热 |
+| Intel Mac | 当前仅提供 arm64 构建 | — |
+
+单风扇、三风扇的目标转速计算已通过模拟测试。全新安装流程仍待实机验证。欢迎在「风扇状态 → 复制兼容性报告」中复制结果，检查内容后粘贴到 [GitHub 兼容性反馈](https://github.com/khalil-shao/headroom-fan-control/issues/new?template=hardware.md)。
 
 ## 下载
 
-从 [GitHub Releases](https://github.com/khalil-shao/headroom-fan-control/releases/tag/v2.2.0) 下载 `Headroom-2.2.0-macOS-arm64.zip`。解压后在终端进入解压目录，应用和配套服务位于 `build/`，按下方[第一次使用](#第一次使用)的步骤安装。预编译文件采用临时签名，未经 Apple 公证，macOS 可能会阻止运行。也可以自行从源码构建。
+从 [GitHub Releases](https://github.com/khalil-shao/headroom-fan-control/releases/tag/v2.3.0) 下载 `Headroom-2.3.0-macOS-arm64.zip`。解压后在终端进入解压目录，应用和配套服务位于 `build/`，按下方[第一次使用](#第一次使用)的步骤安装。预编译文件采用临时签名，未经 Apple 公证，macOS 可能会阻止运行。也可以自行从源码构建。
 
 ## 构建与测试
 
@@ -31,8 +38,10 @@ Headroom 2.0 已在 MacBookPro18,3（macOS 27.2.1）上实测两只风扇独立�
 
 1. 在适配机型上运行 `./build/fancurved sensors` 只读检查传感器。确认各风扇均有合理的最低、最高转速。退出其他风扇调速应用。
 2. **首次安装服务**时，先查看[安装脚本](install-service.sh)，再运行 `sudo ./install-service.sh`。后台通过管理员权限写入风扇控制器，初始模式为「系统自动」。遇到已有的 FanCurve 服务或配置时，脚本会停止。
-3. Headroom 2.2 需要配套的后台服务才能在退出时交还系统调速。从 FanCurve 或旧版 Headroom 服务升级时，请先查看[服务更换说明](docs/Service.md)。
+3. Headroom 2.3 需要配套的后台服务来验证调速和系统接管。从 FanCurve 或旧版 Headroom 服务升级时，请先查看[服务更换说明](docs/Service.md)。
 4. 打开 `build/Headroom.app`，点「风扇状态」核对服务与各风扇。可以先选「均衡」和「智能」预览，确认后点「应用曲线」。
+
+首次按曲线调速时，服务会核对每只风扇的控制模式、目标转速和实际转速。温度允许时，系统会短暂接管一次以验证交还流程。调速验证失败后，服务会尝试交还系统，暂停手动调速。请先查看「风扇状态」，再选「系统自动」重置故障后重试。[验证细节](docs/Service.md)
 
 **退出 Headroom 会将风扇交还 macOS。** 关掉窗口后，菜单栏应用会继续调速。重新打开应用时恢复上次应用的模式。 更换控制器或卸载时，先切回「系统自动」，在「风扇状态」里确认各风扇均显示「系统」。[服务路径与卸载说明](docs/Service.md)
 
