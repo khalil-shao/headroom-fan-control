@@ -1,0 +1,20 @@
+{
+  "enabled": false,
+  "source": "smart",
+  "points": [
+    {"temp": 40, "rpm": 0},
+    {"temp": 45, "rpm": 1500},
+    {"temp": 50, "rpm": 2250},
+    {"temp": 55, "rpm": 2750},
+    {"temp": 60, "rpm": 3200},
+    {"temp": 65, "rpm": 3550},
+    {"temp": 70, "rpm": 3950},
+    {"temp": 75, "rpm": 4400},
+    {"temp": 80, "rpm": 4850},
+    {"temp": 85, "rpm": 5400},
+    {"temp": 90, "rpm": 5779}
+  ],
+  "smoothing": 9,
+  "criticalTemp": 95,
+  "spinUpDelay": 5
+}

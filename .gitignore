@@ -1,0 +1,17 @@
+/build/
+.build/
+DerivedData/
+*.app/
+*.dmg
+*.pkg
+*.zip
+*.sqlite*
+*.log
+*.csv
+.DS_Store
+xcuserdata/
+*.xcuserstate
+.env
+.env.*
+*.p12
+*.mobileprovision
