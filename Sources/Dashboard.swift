@@ -3,13 +3,16 @@ import ServiceManagement
 
 final class Metric: NSView {
     let title: String
+    let index: Int?
+    var label: String { index.map { tr(title, $0) } ?? tr(title) }
     let symbol: String
     let unit: String
     let tint: NSColor
     var samples: [Double] = []
     var value: Double?
 
-    init(_ title: String, _ symbol: String, _ unit: String, _ tint: NSColor) {
+    init(_ title: String, _ symbol: String, _ unit: String, _ tint: NSColor, index: Int? = nil) {
+        self.index = index
         self.title = title
         self.symbol = symbol
         self.unit = unit
@@ -17,7 +20,7 @@ final class Metric: NSView {
         super.init(frame:.zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
-        setAccessibilityLabel(tr(title))
+        setAccessibilityLabel(label)
     }
     required init?(coder:NSCoder) { fatalError() }
 
@@ -37,7 +40,7 @@ final class Metric: NSView {
         let rect = NSBezierPath(roundedRect:bounds,xRadius:13,yRadius:13)
         NSColor.controlBackgroundColor.setFill()
         rect.fill()
-        let name = NSAttributedString(string:tr(title),attributes:[.font:NSFont.systemFont(ofSize:12,weight:.medium),.foregroundColor:NSColor.secondaryLabelColor])
+        let name = NSAttributedString(string:label,attributes:[.font:NSFont.systemFont(ofSize:12,weight:.medium),.foregroundColor:NSColor.secondaryLabelColor])
         name.draw(at:NSPoint(x:34,y:bounds.height-27))
         let icon = NSImage(systemSymbolName:symbol,accessibilityDescription:nil)
         let style = NSImage.SymbolConfiguration(pointSize:13,weight:.medium).applying(.init(paletteColors:[tint]))
@@ -92,7 +95,7 @@ extension Panel {
         popup(historyProfile,[tr("全部曲线")],#selector(selectHistoryProfile),350,192,155)
         historyProfile.toolTip = tr("按使用过的曲线筛选记录")
         button(exportButton,tr("导出 CSV…"),#selector(exportCSV),514,191,112)
-        for (i, item) in [(tr("●  CPU 平均"),NSColor.systemBlue),(tr("●  芯片热点"),.systemOrange),(tr("●  双扇均速 (RPM)"),accent)].enumerated() {
+        for (i, item) in [(tr("●  CPU 平均"),NSColor.systemBlue),(tr("●  热点峰值"),.systemOrange),(tr("●  风扇均速 (RPM)"),accent)].enumerated() {
             label(item.0,24+CGFloat(i)*132,232,128,weight:.medium,color:item.1)
         }
         put(historyPlot,22,257,604,240)
@@ -102,15 +105,28 @@ extension Panel {
             self.detail.stringValue = value ?? self.summary
         }
         detail.font = .monospacedDigitSystemFont(ofSize:12,weight:.medium)
-        put(detail,24,513,602,23)
+        detail.maximumNumberOfLines = 2
+        detail.lineBreakMode = .byTruncatingTail
+        put(detail,24,509,602,42)
         label(tr("保留最近 7 天的记录"),24,563,342).autoresizingMask = .maxYMargin
         button(pauseButton,tr("暂停记录"),#selector(toggleHistory),514,554,112)
         detail.autoresizingMask = .maxYMargin
         pauseButton.autoresizingMask = .maxYMargin
     }
 
+    func saveHistory(_ row: Reading) {
+        storageOK = readings?.append(row) == true
+        if tabs.selectedSegment == 1 && window.isVisible { updateHistory() }
+    }
+
+    func flushHistory() {
+        if let row = historyWindow.finish() { saveHistory(row) }
+    }
+
     @objc func toggleHistory() {
+        if recording { flushHistory() }
         recording.toggle()
+        scheduleRefresh()
         preferences.set(!recording,forKey:"pauseHistory")
         updateHistory()
         settings.sync()
@@ -124,10 +140,10 @@ extension Panel {
     @objc func updateHistory() {
         let span = [900.0,3600,86400,ReadingStore.week][rangePicker.selectedSegment]
         let now = Date().timeIntervalSince1970
-        historyPlot.gapLimit = max(35,(readings?.interval ?? 10)*2.5)
+        historyPlot.gapLimit = max(35, Double(historySeconds) * 2.5)
         historyPlot.range = span
         historyPlot.end = now
-        let samples = readings?.readings(since:now-span) ?? []
+        let samples = readings?.readings(since: now - span) ?? []
         let keys = Set(samples.map(\.profile)).sorted()
         if let historyFilter, !keys.contains(historyFilter) { self.historyFilter = nil }
         if historyProfile.itemArray.compactMap({ $0.representedObject as? String }) != keys {
@@ -150,8 +166,9 @@ extension Panel {
         if readings == nil || !storageOK {
             summary = tr("无法写入本机运行记录，请检查存储空间和文件权限")
         } else if let peak = rows.map(\.hotspot).max() {
-            let mean = rows.reduce(0.0) { $0 + $1.rpm } / Double(rows.count)
-            summary = String(format:tr("最高热点 %.1f °C     平均转速 %.0f RPM     %d 次采样"),peak,mean,rows.count)
+            let sampleCount = rows.reduce(0) { $0 + $1.count }
+            let mean = rows.reduce(0.0) { $0 + $1.rpm * Double($1.count) } / Double(sampleCount)
+            summary = String(format:tr("最高热点 %.1f °C     平均转速 %.0f RPM     %d 次采样"),peak,mean,sampleCount)
         } else { summary = recording ? tr("等待首次采样") : tr("记录已暂停") }
         detail.stringValue = summary
     }
@@ -174,7 +191,12 @@ extension Panel {
         editorViews.forEach { $0.isHidden = history }
         historyViews.forEach { $0.isHidden = !history }
         applyButton.keyEquivalent = history ? "" : "\r"
-        if history { updateHistory() }
+        if history {
+            updateHistory()
+        } else {
+            historyPlot.rows = []
+            readings?.clearCache()
+        }
     }
 
     @objc func clickStatus() {
@@ -204,8 +226,8 @@ extension Panel {
         if let avg = snapshot?.cpuAvg, let hottest = snapshot?.hottest {
             entry(String(format:tr("平均 %.1f °C    热点 %.1f °C"),avg,hottest),nil)
         }
-        if fans.count == 2 {
-            entry(String(format:tr("双风扇    %.0f  /  %.0f RPM"),fans[0].actual,fans[1].actual),nil)
+        if fans.validFans {
+            entry(tr("风扇    %@ RPM", fans.speeds),nil)
         }
         menu.addItem(.separator())
         let auto = entry(tr("系统自动"),#selector(quickChoose(_:)))
@@ -232,7 +254,8 @@ extension Panel {
         display.submenu = options
         entry(tr("设置…"),#selector(openSettings),"gearshape").keyEquivalent = ","
         menu.addItem(.separator())
-        entry(tr("退出 Headroom（后台继续调速）"),#selector(exitUI))
+        let quitTitle = serviceStatus?.clientActive == nil ? tr("退出 Headroom") : tr("退出 Headroom（交还系统调速）")
+        entry(quitTitle, #selector(exitUI))
         return menu
     }
 

@@ -34,14 +34,14 @@ extension Graph {
             changed()
             let point = curve.points[i]
             let unlocked = i < curve.points.count-1
-            item(tr("编辑 %d °C · %d RPM…", Int(point.temp), Int(point.rpm)),#selector(Panel.editValue))
-            item(tr("提高 %d RPM", Int(rpmStep)),#selector(Panel.nudge(_:)),unlocked && point.rpm < curve.points[i+1].rpm).tag = 1
-            item(tr("降低 %d RPM", Int(rpmStep)),#selector(Panel.nudge(_:)),unlocked && point.rpm > (i == 0 ? 0 : curve.points[i-1].rpm)).tag = -1
+            item(tr("编辑 %d °C · %d RPM…", Int(point.temp), Int(rpm(point))),#selector(Panel.editValue))
+            item(tr("提高 %d RPM", Int(rpmStep)),#selector(Panel.nudge(_:)),unlocked && rpm(point) < rpm(curve.points[i+1])).tag = 1
+            item(tr("降低 %d RPM", Int(rpmStep)),#selector(Panel.nudge(_:)),unlocked && rpm(point) > (i == 0 ? 0 : rpm(curve.points[i-1]))).tag = -1
             item(tr("移除控制点"),#selector(Panel.removePoint),unlocked && curve.points.count > 2)
         } else {
             let t = Int(degrees(position).rounded())
             var draft = curve
-            let valid = draft.insert(at:Double(t),limit:limit) != nil
+            let valid = draft.insert(at:Double(t)) != nil
             item(tr("在 %d °C 添加控制点", t),#selector(Panel.insertHere(_:)),valid).tag = t
         }
         menu.addItem(.separator())
@@ -59,7 +59,12 @@ extension Graph {
         guard curve.points.indices.contains(selected) else { return }
         let old = curve.points[selected]
         var copy = curve
-        copy.move(selected,to:old.temp+tempDelta,rpm:old.rpm+rpmDelta,limit:limit)
+        var percent = old.percent
+        if rpmDelta != 0, let primary {
+            let requested = rpm(old) + rpmDelta
+            percent = rpmDelta < 0 && rpm(old) <= primary.min ? nil : primary.percent(at: requested)
+        }
+        copy.move(selected, to: old.temp + tempDelta, percent: percent)
         guard copy != curve else { NSSound.beep(); return }
         willEdit()
         curve = copy
@@ -83,7 +88,7 @@ extension Graph {
 extension Panel {
     @objc func insertHere(_ sender:NSMenuItem) {
         var copy = graph.curve
-        guard let index = copy.insert(at:Double(sender.tag),limit:graph.limit) else { return }
+        guard let index = copy.insert(at:Double(sender.tag)) else { return }
         checkpoint()
         graph.curve = copy
         graph.selected = index

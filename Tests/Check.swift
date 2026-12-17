@@ -1,4 +1,5 @@
 import AppKit
+import SQLite3
 
 // All editor writes go to this run's temporary directory, including the first refresh.
 struct SampleHardware {
@@ -10,13 +11,14 @@ struct SampleHardware {
         SensorSnapshot(cpuTemps: [56, 60, 58, 66], gpuTemps: [55])
     }
 
+    let canControl = true
     func fans() -> [Fan] {
         [Fan(id: 0, actual: 3190, target: 3200, min: 1200, max: 5779, manual: true),
-         Fan(id: 1, actual: 3210, target: 3200, min: 1200, max: 6241, manual: true)]
+         Fan(id: 1, actual: 3390, target: 3402, min: 1200, max: 6241, manual: true)]
     }
 
     var status: DaemonStatus {
-        DaemonStatus(updated: Date(), temp: 60, smoothedTemp: 60, targetRPM: 3200, mode: "curve", message: nil)
+        DaemonStatus(updated: Date(), temp: 60, smoothedTemp: 60, percent: 43.6777, targets: [3200, 3402], mode: "curve", message: nil, clientActive: true)
     }
 }
 
@@ -24,14 +26,14 @@ private func checkController(_ config: FanConfig) {
     let start = Date(timeIntervalSince1970: 0)
     var controller = FanController()
     func step(_ seconds: Double, _ readings: SensorSnapshot, using curve: FanConfig) -> FanController.Decision {
-        controller.step(config: curve, snapshot: readings, fanMin: 1200, fanMax: 5779,
+        controller.step(config: curve, snapshot: readings, fans: SampleHardware().fans(),
                         now: start.addingTimeInterval(seconds))
     }
     let warm = SampleHardware().sensorSnapshot()
     let hot = SensorSnapshot(cpuTemps: [58, 60], gpuTemps: [96])
     let missing = SensorSnapshot(cpuTemps: [], gpuTemps: [])
     precondition(step(0, warm, using: config).action == .waitForSpinUp(remaining: 5))
-    precondition(step(2, hot, using: config).action == .setManual(rpm: 5779, mode: "critical"))
+    precondition(step(2, hot, using: config).action == .setManual(targets: [5779, 6241], mode: "critical"))
     precondition(step(4, missing, using: config).action == .handBack(reason: nil))
     precondition(!controller.active)
     precondition(step(6, warm, using: config).action == .waitForSpinUp(remaining: 5))
@@ -39,6 +41,32 @@ private func checkController(_ config: FanConfig) {
     var automatic = config
     automatic.enabled = false
     precondition(step(14, hot, using: automatic).status.mode == "auto" && !controller.active)
+    var direct = config
+    direct.spinUpDelay = 0
+    direct.smoothing = 1
+    let pair = SampleHardware().fans()
+    let third = Fan(id: 2, actual: 1600, target: 1600, min: 1500, max: 7500, manual: false)
+    func targets(_ fans: [Fan], _ temp: Double, _ curve: FanConfig) -> [Double] {
+        var loop = FanController()
+        let snapshot = SensorSnapshot(cpuTemps: [temp], gpuTemps: [])
+        return loop.step(config: curve, snapshot: snapshot, fans: fans).status.targets
+    }
+    precondition(targets(pair, 60, direct) == [3200, 3402])
+    precondition(targets(pair, 43.9, direct).isEmpty)
+    precondition(targets(pair + [third], 44, direct) == [1200, 1200, 1500])
+    precondition(targets(pair + [third], 90, direct) == [5779, 6241, 7500])
+    precondition(targets(Array(pair.prefix(1)), 60, direct) == [3200])
+    precondition(targets([], 60, direct).isEmpty)
+    let broken = Fan(id: 1, actual: 0, target: 0, min: 0, max: 0, manual: false)
+    precondition(targets([pair[0], broken], 60, direct).isEmpty)
+    precondition(step(16, SensorSnapshot(cpuTemps: [46], gpuTemps: []), using: direct).status.targets == [1650, 1695])
+    precondition(step(18, SensorSnapshot(cpuTemps: [42], gpuTemps: []), using: direct).status.targets == [1200, 1200])
+    precondition(step(20, SensorSnapshot(cpuTemps: [38], gpuTemps: []), using: direct).status.mode == "auto")
+    direct.points = Library.profiles(saved: [:])["smart-full"]!
+    precondition(targets(pair, 30, direct) == [5779, 6241])
+    direct.points[0].percent = 101
+    precondition(targets(pair, 60, direct).isEmpty)
+    print("PASS: independent fan limits, single and triple fans, automatic region and hysteresis")
     print("PASS: spin-up delay, raw GPU hotspot, sensor loss and system handoff")
 }
 
@@ -50,11 +78,23 @@ func runChecks(_ panel: Panel) {
             panel.preferences.removePersistentDomain(forName: SampleHardware.preferencesID)
             try? FileManager.default.removeItem(at: SampleHardware.directory)
         }
+        let sessionFile = SampleHardware.directory.appendingPathComponent("Headroom.session")
+        let session = AppSession()
+        precondition(!AppSession.isActive(at: sessionFile))
+        session.renew(at: sessionFile)
+        precondition(AppSession.isActive(at: sessionFile))
+        precondition(!AppSession.isActive(at: sessionFile, now: Date().addingTimeInterval(16)))
+        session.end()
+        precondition(!AppSession.isActive(at: sessionFile))
+        session.renew(at: sessionFile)
+        precondition(AppSession.isActive(at: sessionFile))
+        session.end()
+        print("PASS: session lock, heartbeat timeout, quit and relaunch")
         let defaultsJSON = try Data(contentsOf: URL(fileURLWithPath: "Service/default.json"))
         var actual = try JSONDecoder().decode(FanConfig.self, from: defaultsJSON)
         precondition(!actual.enabled && actual.source == .smart)
-        precondition(actual.valid(limit: 5779))
-        precondition(actual.points == Library.profiles(limit: 5779, saved: [:])["smart-balanced"])
+        precondition(actual.valid)
+        precondition(actual.points == Library.profiles(saved: [:])["smart-balanced"])
         actual.enabled = true
         try JSONEncoder().encode(actual).write(to: panel.store.file)
         checkController(actual)
@@ -84,21 +124,21 @@ func runChecks(_ panel: Panel) {
         precondition(settings.compactMap { $0 as? NSSwitch }.count == 2)
         precondition(!settings.contains { $0 is NSSegmentedControl })
         precondition(panel.settings.window !== panel.diagnostics.window)
-        let custom = [CurvePoint(temp: 45, rpm: 0), CurvePoint(temp: 90, rpm: g.limit)]
+        let custom = [CurvePoint(temp: 45, percent: nil), CurvePoint(temp: 90, percent: 100)]
         let legacy: Profiles = ["smart-quiet": custom, "smart-balanced": custom, "smart-cool": custom, "work": custom]
-        let migrated = Library.profiles(limit: g.limit, saved: legacy)
+        let migrated = Library.profiles(saved: legacy)
         precondition(migrated["work"] == custom && migrated.count == 5)
         for (title, key, rpm) in [("安静", "smart-quiet", 2700.0), ("均衡", "smart-balanced", 3550.0), ("强冷", "smart-cool", 4150.0)] {
             panel.profile.selectItem(withTitle: title)
             panel.changeProfile()
-            precondition(g.curve.valid(limit: g.limit) && g.curve.points == migrated[key])
-            precondition(g.curve.rpm(at: 65) == rpm)
+            precondition(g.curve.valid && g.curve.points == migrated[key])
+            precondition(g.rpm(CurvePoint(temp: 65, percent: g.curve.percent(at: 65))) == rpm)
         }
-        precondition(g.curve.rpm(at: 85) == g.limit)
+        precondition(g.curve.percent(at: 85) == 100)
         panel.profile.selectItem(withTitle: "全速")
         panel.changeProfile()
-        precondition(g.curve.valid(limit: g.limit))
-        precondition([12.0, 30, 55, 90, 105].allSatisfy { g.curve.rpm(at: $0) == g.limit })
+        precondition(g.curve.valid)
+        precondition([12.0, 30, 55, 90, 105].allSatisfy { g.curve.percent(at: $0) == 100 })
         precondition(panel.loaded == actual)
         panel.apply()
         let full = try panel.store.read()
@@ -107,7 +147,7 @@ func runChecks(_ panel: Panel) {
         panel.awaitingResponseSince = Date().addingTimeInterval(-7)
         panel.updateActions()
         precondition(panel.info.stringValue.contains("未响应"))
-        let response = DaemonStatus(updated: Date(), temp: 64, smoothedTemp: 64, targetRPM: g.limit, mode: "curve", message: nil)
+        let response = DaemonStatus(updated: Date(), temp: 64, smoothedTemp: 64, percent: 100, targets: [5779, 6241], mode: "curve", message: nil)
         panel.checkResponse(response)
         panel.updateActions()
         precondition(panel.info.stringValue.isEmpty)
@@ -127,20 +167,24 @@ func runChecks(_ panel: Panel) {
         precondition(enabled.enabled)
         panel.speed.stringValue = "2650"
         panel.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification))
-        precondition(g.curve.points[g.selected].rpm == 2650)
+        precondition(g.rpm(g.curve.points[g.selected]) == 2650)
         panel.undoEdit()
-        precondition(g.curve.points[g.selected].rpm == 2700)
+        precondition(g.rpm(g.curve.points[g.selected]) == 2700)
         panel.redoEdit()
-        precondition(g.curve.points[g.selected].rpm == 2650)
+        precondition(g.rpm(g.curve.points[g.selected]) == 2650)
+        panel.percentage.stringValue = "33"
+        panel.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: panel.percentage))
+        precondition(g.curve.points[g.selected].percent == 33 && panel.speed.stringValue == "2711")
+        panel.undoEdit()
         let initial = g.curve.points
         panel.addPoint()
         precondition(initial.count + 1 == g.curve.points.count)
         panel.removePoint()
         precondition(initial == g.curve.points)
-        g.curve.move(3,to:130,rpm:12000,limit:g.limit)
-        precondition(g.curve.valid(limit:g.limit))
-        g.curve.move(g.curve.points.count-1,to:100,rpm:0,limit:g.limit)
-        precondition(g.curve.points.last?.rpm == g.limit)
+        g.curve.move(3,to:130,percent:150)
+        precondition(g.curve.valid)
+        g.curve.move(g.curve.points.count-1,to:100,percent:nil)
+        precondition(g.curve.points.last?.percent == 100)
         panel.delay.doubleValue = 7.2
         panel.changeOptions(panel.delay)
         precondition(panel.delayValue.stringValue == "7 秒")
@@ -158,7 +202,7 @@ func runChecks(_ panel: Panel) {
         let after = try panel.store.read()
         precondition(after.spinUpDelay == 7)
         do {
-            try panel.store.commit(auto,replacing:quiet,limit:g.limit)
+            try panel.store.commit(auto,replacing:quiet)
             fatalError("Stale write accepted")
         } catch StoreError.changed {}
         panel.reload()
@@ -169,12 +213,54 @@ func runChecks(_ panel: Panel) {
         panel.quickChoose(cool)
         let quick = try panel.store.read()
         precondition(quick.points == panel.profiles["smart-cool"] && quick.enabled)
+        precondition(panel.historySeconds == 5)
+        panel.preferences.set(1, forKey: "intervalIndex")
+        precondition(panel.historySeconds == 5)
+        panel.preferences.set(30, forKey: "historySeconds")
+        precondition(panel.historySeconds == 30)
+        panel.preferences.removeObject(forKey: "historySeconds")
+        var window = ReadingWindow()
+        func sample(_ second: Int, profile: String = "均衡", mode: String = "curve") -> Reading {
+            Reading(time: Double(second), average: Double(50 + second), hotspot: second == 2 ? 90 : 65,
+                    speeds: [second == 3 ? 4000 : 3000, 3500], targets: [3100, 3600],
+                    mode: mode, profile: profile)
+        }
+        for second in 0..<4 { precondition(window.add(sample(second), seconds: 5) == nil) }
+        let summary = window.add(sample(4), seconds: 5)!
+        precondition(summary.count == 5 && summary.average == 52 && summary.hotspot == 90)
+        precondition(summary.stats?.cpuMin == 50 && summary.stats?.cpuMax == 54)
+        precondition(summary.stats?.hotspotMean == 70 && summary.stats?.hotspotMin == 65)
+        precondition(summary.speeds == [3200, 3500] && summary.stats?.fanMax == [4000, 3500])
+        precondition(window.add(sample(5), seconds: 5) == nil)
+        precondition(window.add(sample(6, profile: "强冷"), seconds: 5)?.profile == "均衡")
+        precondition(window.add(sample(7, profile: "强冷", mode: "critical"), seconds: 5)?.mode == "curve")
+        precondition(window.add(sample(80, profile: "强冷", mode: "critical"), seconds: 5)?.time == 7)
+        precondition(window.finish()?.time == 80 && window.finish() == nil)
+        let statsFile = SampleHardware.directory.appendingPathComponent("stats.sqlite")
+        let statsStore = ReadingStore(file: statsFile)!
+        precondition(statsStore.append(summary))
+        let rows = statsStore.readings(since: 0)
+        precondition(rows.first?.stats?.fanMax == [4000, 3500])
+        precondition(Reading.csv(rows).contains("5,50.0,54.0,70.0,65.0,4000.0,3500.0"))
+        print("PASS: five-second summaries, peaks, mode and profile changes, sleep gap, storage and CSV")
+
         let dbFile = SampleHardware.directory.appendingPathComponent("history.sqlite")
+        var oldDB: OpaquePointer?
+        precondition(sqlite3_open(dbFile.path, &oldDB) == SQLITE_OK)
+        let schema = """
+            CREATE TABLE samples(t REAL PRIMARY KEY, avg REAL, hot REAL, leftRPM REAL,
+                rightRPM REAL, target REAL, mode TEXT, profile TEXT) WITHOUT ROWID;
+            INSERT INTO samples VALUES (1, 55, 60, 2600, 2602, 2601, 'curve', '均衡');
+            """
+        precondition(sqlite3_exec(oldDB, schema, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(oldDB)
         let now = Date().timeIntervalSince1970
         do {
             let samples = ReadingStore(file:dbFile)!
-            for t in [now-ReadingStore.week-500,now-20,now-18,now] {
-                precondition(samples.append(Reading(time:t,average:57,hotspot:78,rpm1:3500,rpm2:3600,target:nil,mode:"auto",profile:"自定,义")))
+            let previous = samples.readings(since: 0)
+            precondition(previous.first?.speeds == [2600, 2602] && previous.first?.targets == [2601, 2601])
+            for t in [now-ReadingStore.week-500,now-20,now] {
+                precondition(samples.append(Reading(time:t,average:57,hotspot:78,speeds:[3500,3600],targets:[],mode:"auto",profile:"自定,义")))
             }
         }
         panel.readings = ReadingStore(file:dbFile)
@@ -182,24 +268,24 @@ func runChecks(_ panel: Panel) {
         panel.changeTab()
         precondition(panel.historyPlot.rows.count == 2)
         precondition(panel.readings!.readings(since:0).count == 2)
-        precondition(Reading.csv(panel.historyPlot.rows).contains("3500.0,3600.0,,auto,\"自定,义\""))
+        precondition(Reading.csv(panel.historyPlot.rows).contains("3500.0,3600.0,,,auto,\"自定,义\""))
         precondition(panel.graph.isHidden && !panel.historyPlot.isHidden)
         print("PASS: undo, redo, quick switch, CSV values, recording, interval, retention, reopen")
         panel.tabs.selectedSegment = 0
         panel.changeTab()
         let savedCurve = SavedCurve(name:"强冷",points:quick.points)
-        let imported = try SavedCurve.read(savedCurve.data(),limit:g.limit)
+        let imported = try SavedCurve.read(savedCurve.data())
         precondition(imported.points == quick.points)
         let reversed = SavedCurve(name:"无效",points:quick.points.reversed())
         for data in [Data(),Data("{}".utf8),try reversed.data(),Data(count:65537)] {
-            precondition((try? SavedCurve.read(data,limit:g.limit)) == nil)
+            precondition((try? SavedCurve.read(data)) == nil)
         }
-        let node = g.location(g.curve.points[5])
+        let node = g.location(g.curve.points[6])
         let popup = g.editMenu(at:node)!
         precondition(popup.items.contains { $0.title.contains("提高") && $0.isEnabled })
         let before = g.curve
         g.adjust(rpmDelta:50)
-        precondition(g.curve.points[5].rpm == 4200)
+        precondition(g.rpm(g.curve.points[6]) == 4200)
         panel.undoEdit()
         precondition(g.curve == before)
         let blank = NSPoint(x:g.x(62),y:g.y(2000))
@@ -241,8 +327,10 @@ func runChecks(_ panel: Panel) {
         print("PASS: menu commands, curve import/export, power transition, manual override, profile rename")
         panel.readings = ReadingStore(file:dbFile)
         let recorded = panel.readings!.append(Reading(time:Date().timeIntervalSince1970, average:57,hotspot:72,
-            rpm1:3621,rpm2:3640,target:3630,mode:"curve",profile:"强冷"))
+            speeds:[3621,3640],targets:[3630,3875],mode:"curve",profile:"强冷"))
         precondition(recorded)
+        let exported = Reading.csv(panel.readings!.readings(since: 0))
+        precondition(exported.contains("fan1_target_rpm,fan2_target_rpm") && exported.contains("3630,3875,curve"))
         panel.updateHistory()
         panel.historyProfile.selectItem(withTitle:"强冷")
         panel.selectHistoryProfile()

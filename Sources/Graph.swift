@@ -11,7 +11,21 @@ final class Graph: NSView {
     weak var panel: Panel?
     var rpmStep = 50.0
     var curve = FanConfig()
-    var limit = 5779.0
+    var fans: [Fan] = []
+    var primary: Fan? { fans.first }
+    var limit: Double { primary?.max ?? 100 }
+
+    func rpm(_ point: CurvePoint) -> Double {
+        guard let percent = point.percent else { return 0 }
+        return primary?.rpm(at: percent) ?? percent
+    }
+
+    func readout(_ percent: Double?) -> String {
+        guard let percent else { return tr("系统自动") }
+        let speeds = fans.map { String(format: "%.0f", $0.rpm(at: percent)) }
+        let amount = String(format: "%.2f%%", percent)
+        return speeds.isEmpty ? amount : amount + "   " + speeds.joined(separator: " / ") + " RPM"
+    }
     var live: Double?
     var target: Double?
     var selected = 0
@@ -42,10 +56,10 @@ final class Graph: NSView {
     override func resetCursorRects() { addCursorRect(area,cursor:.crosshair) }
 
     var area: NSRect { bounds.insetBy(dx: 16, dy: 0).divided(atDistance: 39, from: .minXEdge).remainder.insetBy(dx: 0, dy: 23) }
-    var ceilingRPM: Double { ceil(limit / 1000) * 1000 }
+    var ceilingRPM: Double { primary == nil ? 100 : ceil(limit / 1000) * 1000 }
     func x(_ t: Double) -> Double { area.minX + (t - 30) * area.width / 65 }
     func y(_ rpm: Double) -> Double { area.minY + min(1, rpm / ceilingRPM) * area.height }
-    func location(_ point: CurvePoint) -> NSPoint { NSPoint(x: x(point.temp), y: y(point.rpm)) }
+    func location(_ point: CurvePoint) -> NSPoint { NSPoint(x: x(point.temp), y: y(rpm(point))) }
     func degrees(_ p: NSPoint) -> Double { 30 + 65 * (p.x - area.minX) / area.width }
 
     override func draw(_ dirty: NSRect) {
@@ -70,24 +84,34 @@ final class Graph: NSView {
             line(NSPoint(x: x(t),y: area.minY), NSPoint(x: x(t), y: area.maxY), .separatorColor.withAlphaComponent(0.13))
             label("\(Int(t))°", x(t), 10)
         }
-        for r in stride(from: 0.0, through: ceilingRPM, by: 1500) {
+        for r in stride(from: 0.0, through: ceilingRPM, by: ceilingRPM / 4) {
             line(NSPoint(x: area.minX,y: y(r)), NSPoint(x: area.maxX,y: y(r)), .separatorColor)
             label("\(Int(r))", area.minX - 10, y(r), align: 1)
         }
+        func plot(_ points: [CurvePoint], on path: NSBezierPath) {
+            var automatic = points.first?.percent == nil
+            for point in points {
+                if automatic && point.percent != nil {
+                    path.line(to: NSPoint(x: x(point.temp), y: y(0)))
+                }
+                path.line(to: location(point))
+                automatic = point.percent == nil
+            }
+        }
         if let reference, let start = reference.points.first, let end = reference.points.last {
             let original = NSBezierPath()
-            original.move(to:NSPoint(x:area.minX,y:y(start.rpm)))
-            for point in reference.points { original.line(to:location(point)) }
-            original.line(to:NSPoint(x:area.maxX,y:y(end.rpm)))
+            original.move(to:NSPoint(x:area.minX,y:y(rpm(start))))
+            plot(reference.points, on: original)
+            original.line(to:NSPoint(x:area.maxX,y:y(rpm(end))))
             original.setLineDash([5,4],count:2,phase:0)
             original.lineWidth = 1.8
             NSColor.secondaryLabelColor.setStroke()
             original.stroke()
         }
         let stroke = NSBezierPath()
-        stroke.move(to: NSPoint(x: area.minX, y: y(first.rpm)))
-        for point in curve.points { stroke.line(to: location(point)) }
-        stroke.line(to: NSPoint(x: area.maxX, y: y(last.rpm)))
+        stroke.move(to: NSPoint(x: area.minX, y: y(rpm(first))))
+        plot(curve.points, on: stroke)
+        stroke.line(to: NSPoint(x: area.maxX, y: y(rpm(last))))
         let fill = stroke.copy() as! NSBezierPath
         fill.line(to: NSPoint(x: area.maxX, y: area.minY))
         fill.line(to: area.origin)
@@ -114,17 +138,52 @@ final class Graph: NSView {
             dot(pos,4.5,.systemOrange)
         }
         if let t = dragging ? curve.points[selected].temp : hoverPoint.map({ degrees($0).rounded() }) {
-            let rpm = curve.rpm(at:t)
-            let pos = NSPoint(x:x(t),y:y(rpm))
-            let readout = NSAttributedString(string:String(format:"%.0f °C   %.0f RPM",t,rpm),
-                attributes:[.font:NSFont.monospacedDigitSystemFont(ofSize:12,weight:.semibold),.foregroundColor:NSColor.textBackgroundColor])
-            let width = readout.size().width + 18
-            let box = NSRect(x:min(area.maxX-width,max(area.minX,pos.x-width/2)),
-                             y:pos.y > area.maxY-40 ? pos.y-40 : pos.y+13,width:width,height:26)
-            NSColor.labelColor.setFill()
-            NSBezierPath(roundedRect:box,xRadius:7,yRadius:7).fill()
-            readout.draw(at:NSPoint(x:box.minX+9,y:box.minY+5))
+            let point = CurvePoint(temp: t, percent: curve.percent(at: t))
+            let pos = location(point)
+            let text = NSAttributedString(
+                string: String(format: "%.0f °C   %@", t, readout(point.percent)),
+                attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+                             .foregroundColor: NSColor.labelColor.withAlphaComponent(0.88)]
+            )
+            let box = readoutFrame(at: pos, width: text.size().width + 18)
+            let background = NSBezierPath(roundedRect: box, xRadius: 7, yRadius: 7)
+            NSColor.windowBackgroundColor.withAlphaComponent(0.76).setFill()
+            background.fill()
+            NSColor.separatorColor.setStroke()
+            background.lineWidth = 0.5
+            background.stroke()
+            text.draw(at: NSPoint(x: box.minX + 9, y: box.midY - text.size().height / 2))
         }
+    }
+
+    private func readoutFrame(at point: NSPoint, width: CGFloat) -> NSRect {
+        let height = 26.0
+        let gap = 12.0
+        // The curve is monotone, so its edges bound the entire span behind the label.
+        func curveY(_ x: CGFloat) -> CGFloat {
+            let temp = degrees(NSPoint(x: x, y: 0))
+            return y(rpm(CurvePoint(temp: temp, percent: curve.percent(at: temp))))
+        }
+        let left = max(area.minX, min(point.x - width / 2, area.maxX - width))
+        var low = curveY(left)
+        var high = curveY(left + width)
+        if let live, let target, (left - gap...left + width + gap).contains(x(live)) {
+            low = min(low, y(target))
+            high = max(high, y(target))
+        }
+        let above = high + gap
+        let below = low - gap - height
+        if above + height <= area.maxY {
+            return NSRect(x: left, y: above, width: width, height: height)
+        }
+        if below >= area.minY {
+            return NSRect(x: left, y: below, width: width, height: height)
+        }
+        // A steep step can span the whole chart. Move sideways into the open corner.
+        if point.y < area.midY {
+            return NSRect(x: max(area.minX, point.x - width), y: area.maxY - height, width: width, height: height)
+        }
+        return NSRect(x: min(point.x, area.maxX - width), y: area.minY, width: width, height: height)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -136,7 +195,7 @@ final class Graph: NSView {
             dragging = true
             moved = false
         } else if event.clickCount == 2, area.insetBy(dx: -4,dy: -4).contains(p),
-                  let i = inserted.insert(at: degrees(p), limit: limit) {
+                  let i = inserted.insert(at: degrees(p)) {
             willEdit()
             curve = inserted
             selected = i
@@ -150,7 +209,9 @@ final class Graph: NSView {
         if !moved { willEdit(); moved = true }
         let p = convert(event.locationInWindow, from: nil)
         let rpm = ((p.y-area.minY) * ceilingRPM / area.height / rpmStep).rounded() * rpmStep
-        curve.move(selected, to: degrees(p), rpm: rpm, limit: limit)
+        guard let primary else { return }
+        let percent = rpm < primary.min / 2 ? nil : primary.percent(at: rpm)
+        curve.move(selected, to: degrees(p), percent: percent)
         changed()
         needsDisplay = true
     }

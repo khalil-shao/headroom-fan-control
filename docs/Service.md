@@ -2,15 +2,25 @@
 
 [English guide](../README.md) · [中文说明](../README.zh-CN.md)
 
-Headroom reads sensors as the logged-in user. A root launch daemon checks for configuration changes every two seconds, applies a shared target through AppleSMC and publishes its status. The installing user owns the configuration directory. The service can keep applying the last curve after logout.
+Headroom reads sensors as the logged-in user. A root launch daemon checks for configuration changes every two seconds, maps the curve percentage to each fan’s RPM range through AppleSMC and publishes its status. The installing user owns the configuration directory. The service requires a live Headroom session to run the saved curve.
 
-Headroom 以当前用户身份读取传感器。后台服务每两秒检查配置是否变化，通过 AppleSMC 调整两只风扇的共同目标转速并写入状态。配置目录归安装服务的用户所有。注销后，后台仍可能继续使用已应用的曲线。
+Headroom 以当前用户身份读取传感器。后台服务每两秒检查配置是否变化，通过 AppleSMC 按各风扇的转速范围分别计算目标并写入状态。配置目录归安装服务的用户所有。服务只在 Headroom 应用运行且有响应时执行已保存的曲线。
+
+## Returning control to macOS · 退出与系统接管
+
+The menu bar app holds a file lock and refreshes its timestamp. On quit, crash or forced termination the lock is released. The service checks every two seconds. A missing lock or a heartbeat older than 15 seconds triggers a handoff, including when the app is suspended. The service checks each fan’s mode and retries if needed. Once released, it waits for a new session. Opening the app again or resuming the heartbeat restores the saved mode and its startup delay. Closing the window keeps the app running.
+
+菜单栏应用在运行时持有文件锁，并定期更新时间戳。正常退出、崩溃或强制结束时，系统会释放文件锁。后台每两秒检查一次，发现锁已释放或超过 15 秒没有更新时，尝试交还 macOS，核对各风扇模式并在失败时重试。交还成功后，服务等待应用重新连接。重新打开应用或恢复响应后，会恢复上次已应用的模式和启动延迟。只关闭窗口时应用仍在运行。
 
 ## Compatibility · 兼容性
 
-The service and file paths are shared with FanCurve. The tested service comes from [the Smart branch](https://github.com/khalil-shao/FanCurve/commit/d582eb6908d7d9478658cc37b58ca53044f721ad). Older builds may reject the `smart` source. Check the installed version before applying changes. Run only one controller at a time.
+Headroom 2.2 uses the same file locations and launchd label as FanCurve. Use the Headroom 2.2 service, app and curves together. For an upgrade, first select System Auto in the old app and verify that every fan has returned to automatic control. Back up your configuration, quit the old app and remove its service using its own removal instructions. Move the old configuration directory to a backup before running the fresh installer.
 
-Headroom 与 FanCurve 共用服务和配置。实机使用的是上面链接的 Smart 版本。旧版可能无法识别 `smart` 温度来源，请先核对服务版本。同时只运行一个风扇控制器。
+Headroom 2.2 沿用 FanCurve 的文件位置与服务名。应用、服务和曲线需要配套使用。升级时，在旧应用选择系统自动，核对所有风扇都已交还系统。备份配置后退出旧应用，按原项目说明卸载旧服务，移走旧配置目录后再运行安装脚本。
+
+For each fan, the target is `min + (max − min) × percent / 100`, rounded to the nearest RPM. A point with `"percent": null` requests system control. The first numeric point defines the start temperature. After activation, the controller holds the minimum speed through a 3°C cooldown band. Critical temperature immediately requests every fan’s maximum. Invalid readings or a failed write trigger a handoff to macOS.
+
+每只风扇的目标转速为 `最低转速 +（最高转速 − 最低转速）× 百分比 / 100`，四舍五入到整数 RPM。曲线中的 `"percent": null` 表示系统自动。首个数值点决定启动温度。启动后降温时，在启动温度以下 3°C 范围内保持最低转速。达到紧急温度会立即请求各风扇全速。读数异常或写入失败时，服务会尝试交还系统控制。
 
 | Component · 组件 | Location · 位置 |
 | --- | --- |
@@ -18,6 +28,7 @@ Headroom 与 FanCurve 共用服务和配置。实机使用的是上面链接的 
 | Launch daemon · 启动项 | `/Library/LaunchDaemons/local.fancurve.daemon.plist` |
 | Curve · 曲线 | `/Library/Application Support/FanCurve/config.json` |
 | Service status · 状态 | `/Library/Application Support/FanCurve/status.json` |
+| App session · 应用运行状态 | `/Library/Application Support/FanCurve/Headroom.session` |
 | Local history · 历史记录 | `~/Library/Application Support/Breeze/history.sqlite` |
 | Preferences and saved curves · 偏好与曲线库 | `local.breeze.fans` |
 
@@ -32,13 +43,13 @@ launchctl print system/local.fancurve.daemon
 
 ## Removal · 卸载
 
-Choose **System Auto** and wait until both fans show **System** in Fan Status. Disable **Open at Login** if enabled. Quit Headroom and move the app to the Trash. If the service predates Headroom or is shared, leave it installed and use its original maintenance instructions.
+Choose **System Auto** and wait until all fans show **System** in Fan Status. Disable **Open at Login** if enabled. Quit Headroom and move the app to the Trash. If the service predates Headroom or is shared, leave it installed and use its original maintenance instructions.
 
-先选择「系统自动」，等「风扇状态」中两只风扇均显示「系统」。如已启用「登录时启动」，先关闭它。退出 Headroom，将应用移入废纸篓。若服务来自原有安装或仍与其他应用共用，请保留服务，按原项目说明维护。
+先选择「系统自动」，等「风扇状态」中所有风扇均显示「系统」。如已启用「登录时启动」，先关闭它。退出 Headroom，将应用移入废纸篓。若服务来自原有安装或仍与其他应用共用，请保留服务，按原项目说明维护。
 
-**Only for a dedicated service installed with this repository.** Stop it first. Continue only after a successful stop and a sensor check showing `auto` for both fans.
+**Only for a dedicated service installed with this repository.** Stop it first. Continue only after a successful stop and a sensor check showing `auto` for all fans.
 
-**仅适用于由本仓库安装、供 Headroom 独用的服务。** 先停止服务。确认停止成功且下方检查中两只风扇均显示 `auto` 后，再继续卸载。
+**仅适用于由本仓库安装、供 Headroom 独用的服务。** 先停止服务。确认停止成功且下方检查中所有风扇均显示 `auto` 后，再继续卸载。
 
 ```sh
 sudo launchctl bootout system/local.fancurve.daemon

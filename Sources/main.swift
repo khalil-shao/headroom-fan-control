@@ -76,12 +76,14 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
     var profiles: Profiles = [:]
     var fans: [Fan] = []
     var timer: Timer?
+    private let session = AppSession()
     let info = NSTextField(labelWithString: "")
     let profile = NSPopUpButton()
     let source = NSPopUpButton()
     let mode = NSSegmentedControl()
     let temperature = NSTextField()
     let speed = NSTextField()
+    let percentage = NSTextField()
     let delay = SecondsSlider()
     let smooth = SecondsSlider()
     let critical = NSStepper()
@@ -94,11 +96,9 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
     let stateLabel = NSTextField(labelWithString: "")
     var serviceStatus: DaemonStatus?
     var awaitingResponseSince: Date?
-    let metrics = [
+    var metrics = [
         Metric("CPU 平均","cpu","°C",.systemBlue),
-        Metric("芯片热点","thermometer.medium","°C",.systemOrange),
-        Metric("风扇 1","fan.fill","RPM",accent),
-        Metric("风扇 2","fan.fill","RPM",accent)
+        Metric("芯片热点","thermometer.medium","°C",.systemOrange)
     ]
     var editingName: String?
     var undoStack: [EditState] = []
@@ -129,7 +129,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
     lazy var recording = !preferences.bool(forKey:"pauseHistory")
     var readings: ReadingStore?
     var storageOK = true
-    var nextHistoryRefresh = Date.distantPast
+    var historyWindow = ReadingWindow()
     var summary = ""
     var lastCheck = Date.distantPast
     var notice = ""
@@ -186,6 +186,9 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         window.initialFirstResponder = graph
         page.autoresizingMask = [.width, .height]
         window.contentView!.addSubview(page)
+        fans = hardware?.fans() ?? []
+        metrics += fans.map { Metric("风扇 %d", "fan.fill", "RPM", accent, index: $0.id + 1) }
+        if fans.validFans { graph.fans = fans }
         layoutDashboard()
         window.contentMinSize = page.bounds.size
         window.contentMaxSize = NSSize(width: 648, height: CGFloat.greatestFiniteMagnitude)
@@ -194,12 +197,10 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         #if !CHECK
         window.setFrameAutosaveName("BreezeCompactDashboard")
         #endif
-        if let hardware { fans = hardware.fans() }
-        if let maxRPM = fans.map(\.max).min(), maxRPM > 0 { graph.limit = maxRPM }
         #if CHECK
-        profiles = Library.profiles(limit: graph.limit, saved: [:])
+        profiles = Library.profiles(saved: [:])
         #else
-        profiles = Library.load(limit: graph.limit)
+        profiles = Library.load()
         #endif
         reload()
         refresh()
@@ -222,9 +223,25 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         put(mode,346,3,188,30)
         iconButton(NSButton(),"gearshape",tr("设置"),#selector(openSettings),548,3)
         iconButton(NSButton(),"ellipsis.circle",tr("快捷切换与设置"),#selector(showMenu(_:)),591,3)
-        for (i,metric) in metrics.enumerated() {
-            metric.setAccessibilityLabel(tr(metric.title))
-            put(metric,22+CGFloat(i)*154,46,142,88)
+        let width = (616 / CGFloat(min(4, metrics.count))) - 12
+        let strip = NSView(frame: NSRect(x: 0, y: 0, width: (width + 12) * CGFloat(metrics.count) - 12, height: 88))
+        if metrics.count > 4 {
+            let scroll = NSScrollView()
+            scroll.drawsBackground = false
+            scroll.hasHorizontalScroller = true
+            scroll.scrollerStyle = .overlay
+            scroll.documentView = strip
+            put(scroll, 22, 46, 604, 88)
+        }
+        for (i, metric) in metrics.enumerated() {
+            metric.setAccessibilityLabel(metric.label)
+            let offset = CGFloat(i) * (width + 12)
+            if metrics.count > 4 {
+                metric.frame = NSRect(x: offset, y: 0, width: width, height: 88)
+                strip.addSubview(metric)
+            } else {
+                put(metric, 22 + offset, 46, width, 88)
+            }
         }
         tabs.segmentCount = 2
         tabs.setLabel(tr("风扇曲线"),forSegment:0)
@@ -245,29 +262,31 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         iconButton(backButton,"arrow.uturn.backward",tr("撤销"),#selector(undoEdit),549,196)
         iconButton(forwardButton,"arrow.uturn.forward",tr("重做"),#selector(redoEdit),589,196)
         put(graph,22,237,604,214)
-        graph.toolTip = tr("拖动节点调速，双击空白处加点。橙点表示运行中的温度和目标转速。")
         graph.rpmStep = Double(Preferences.dragSteps[preferences.integerOption("dragIndex",among:Preferences.dragSteps)])
         graph.panel = self
         graph.changed = { [weak self] in self?.sync() }
         graph.willEdit = { [weak self] in self?.checkpoint() }
         graph.autoresizingMask = .height
         let footerStart = page.subviews.count
-        label(tr("控制点"),22,473,52)
-        for (i, field) in [temperature,speed].enumerated() {
+        label(tr("拖动节点调速，双击空白处加点。橙点表示当前调速温度和目标转速。"), 22, 454, 604, size: 11)
+        label(tr("控制点"),22,483,52)
+        for (field, x, width) in [(temperature, 74.0, 52.0), (speed, 160, 65), (percentage, 315, 64)] {
             field.alignment = .center
             field.bezelStyle = .roundedBezel
             field.font = .monospacedDigitSystemFont(ofSize:14,weight:.medium)
             field.delegate = self
-            put(field,i == 0 ? 74 : 165,467,i == 0 ? 52 : 72,26)
+            put(field, x, 477, width, 26)
         }
-        label("°C",132,473,26)
-        label("RPM",244,473,38)
-        iconButton(NSButton(),"plus",tr("新增控制点"),#selector(addPoint),286,464)
-        iconButton(removeButton,"minus",tr("移除控制点"),#selector(removePoint),327,464)
+        label("°C",132,483,26)
+        label(tr("风扇 1 RPM"), 230, 483, 82)
+        label("%", 384, 483, 17)
+        percentage.setAccessibilityLabel(tr("调速比例"))
+        iconButton(NSButton(),"plus",tr("新增控制点"),#selector(addPoint),405,474)
+        iconButton(removeButton,"minus",tr("移除控制点"),#selector(removePoint),446,474)
         pointHelp.alignment = .right
         pointHelp.font = .systemFont(ofSize:12)
         pointHelp.textColor = .secondaryLabelColor
-        put(pointHelp,372,473,251,21)
+        put(pointHelp,487,483,137,21)
         for (i, option) in [(smooth, smoothValue, tr("温度平滑")), (delay, delayValue, tr("启动延迟"))].enumerated() {
             let (slider, value, title) = option
             let x = 22 + CGFloat(i) * 224
@@ -368,10 +387,12 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         graph.selected = min(graph.selected, c.points.count-1)
         let i = graph.selected
         temperature.stringValue = String(Int(c.points[i].temp))
-        speed.stringValue = String(Int(c.points[i].rpm))
-        speed.isEnabled = i != c.points.count-1
-        speed.toolTip = speed.isEnabled ? tr("目标转速") : tr("高温端点使用双风扇共同上限")
-        removeButton.isEnabled = c.points.count > 2 && speed.isEnabled
+        speed.stringValue = graph.primary == nil ? "—" : String(Int(graph.rpm(c.points[i])))
+        percentage.stringValue = c.points[i].percent.map { String(format: "%.2f", $0) } ?? tr("自动")
+        percentage.isEnabled = i != c.points.count-1
+        speed.isEnabled = percentage.isEnabled && graph.primary != nil
+        speed.toolTip = speed.isEnabled ? tr("输入 0 交还系统控制") : tr("高温端点使用各风扇最高转速")
+        removeButton.isEnabled = c.points.count > 2 && percentage.isEnabled
         source.selectItem(withTitle: c.source.label)
         smooth.doubleValue = c.smoothing
         delay.doubleValue = c.spinUpDelay
@@ -395,7 +416,8 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
             profile.lastItem?.isEnabled = false
         }
         graph.reference = loaded?.points == c.points ? nil : loaded
-        pointHelp.stringValue = graph.reference == nil ? tr("拖动调速 · 双击图表加点") : tr("灰色虚线为已应用曲线")
+        pointHelp.stringValue = graph.reference == nil ? "" : tr("虚线为已应用曲线")
+        percentage.toolTip = graph.readout(c.points[i].percent)
         backButton.isEnabled = !undoStack.isEmpty
         forwardButton.isEnabled = !redoStack.isEmpty
         mode.selectedSegment = loaded?.enabled == true ? 1 : 0
@@ -411,6 +433,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         mode.setEnabled(loaded != nil,forSegment:0)
         if messageUntil > Date() { info.stringValue = notice }
         else if !online { info.stringValue = tr("风扇服务离线，请检查 fancurved") }
+        else if serviceStatus?.clientActive == nil { info.stringValue = tr("请更新后台服务，旧版退出后仍会调速") }
         else if serviceStatus?.mode == "error" { info.stringValue = tr("风扇控制异常，请查看「风扇状态」") }
         else if !validSensors { info.stringValue = tr("风扇或温度读数不可用") }
         else if let start = awaitingResponseSince, Date().timeIntervalSince(start) >= 6 {
@@ -432,7 +455,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         awaitingResponseSince = nil
     }
 
-    @objc func refresh() {
+    func refresh(sampleHistory: Bool = false, updateUI: Bool = true) {
         let current = try? store.read()
         if let config = current, config != loaded {
             if loaded != nil && dirty { message(tr("配置已在别处更新，请先点「还原」")) }
@@ -445,6 +468,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         #if CHECK
         let status = hardware?.status
         #else
+        session.renew()
         let status = Paths.loadStatus()
         #endif
         serviceStatus = status
@@ -452,41 +476,45 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         let snap = hardware?.sensorSnapshot()
         snapshot = snap
         fans = hardware?.fans() ?? []
-        validSensors = snap?.hottest != nil && fans.count == 2 && fans.allSatisfy {
-            $0.min > 0 && $0.max >= $0.min && $0.max <= 20000 && $0.actual.isFinite
+        validSensors = snap?.hottest != nil && fans.validFans && hardware?.canControl == true
+        let online = abs(lastCheck.timeIntervalSinceNow) < 12
+        if sampleHistory {
+            if validSensors, let avg = snap?.cpuAvg, let hot = snap?.hottest {
+                let sample = Reading(time: Date().timeIntervalSince1970, average: avg, hotspot: hot,
+                                     speeds: fans.map(\.actual), targets: online ? status?.targets ?? [] : [],
+                                     mode: online ? status?.mode ?? "unknown" : "offline", profile: activeProfileKey)
+                if let row = historyWindow.add(sample, seconds: historySeconds) {
+                    saveHistory(row)
+                }
+            } else {
+                flushHistory()
+            }
         }
+        guard updateUI else { return }
         checkResponse(status)
-        if validSensors, let ceiling = fans.map(\.max).min() { graph.limit = ceiling }
+        if validSensors {
+            let limitsChanged = !graph.fans.elementsEqual(fans) { $0.min == $1.min && $0.max == $1.max }
+            graph.fans = fans
+            if limitsChanged { sync() }
+        }
         metrics[0].show(snap?.cpuAvg)
         metrics[1].show(snap?.hottest)
-        for i in 0..<2 {
-            let metric = metrics[i+2]
-            if fans.indices.contains(i), fans[i].actual.isFinite {
-                metric.show(fans[i].actual)
-                metric.toolTip = String(format:tr("范围 %.0f – %.0f RPM"),fans[i].min,fans[i].max)
+        for (index, metric) in metrics.dropFirst(2).enumerated() {
+            if fans.indices.contains(index), fans[index].actual.isFinite {
+                metric.show(fans[index].actual)
+                metric.toolTip = String(format:tr("范围 %.0f – %.0f RPM"),fans[index].min,fans[index].max)
             } else { metric.show(nil) }
         }
-        let online = abs(lastCheck.timeIntervalSinceNow) < 12
         let heat = snap?.hottest.map { String(format:"%.0f°",$0) } ?? "—"
-        let rpm = validSensors ? String(format:"%.0f", (fans[0].actual+fans[1].actual)/2) : "—"
+        let rpm = validSensors ? String(format:"%.0f", fans.reduce(0) { $0 + $1.actual } / Double(fans.count)) : "—"
         let selectedTemp = online ? status?.smoothedTemp.map { String(format:" %.0f°",$0) } : nil
-        let split = validSensors ? String(format:" %.0f / %.0f RPM",fans[0].actual,fans[1].actual) : " —"
+        let split = validSensors ? " " + fans.speeds + " RPM" : " —"
         let displays = [" "+heat, " "+rpm+" RPM", " "+heat+"  "+rpm+" RPM", "", selectedTemp ?? " —",split]
         let title = displays.indices.contains(displayMode) ? displays[displayMode] : displays[0]
         if statusItem.button?.title != title { statusItem.button?.title = title }
         statusItem.button?.toolTip = tr("Headroom · %@ · 热点 %@ · %@ RPM · 右键切换", activeName, heat, rpm)
-        if validSensors, recording, let avg = snap?.cpuAvg, let hot = snap?.hottest, let readings {
-            readings.interval = Double(Preferences.sampleIntervals[preferences.integerOption("intervalIndex",among:Preferences.sampleIntervals)])
-            storageOK = readings.append(Reading(time:Date().timeIntervalSince1970,average:avg,hotspot:hot,
-                rpm1:fans[0].actual,rpm2:fans[1].actual,target:online ? status?.targetRPM : nil,
-                mode:online ? status?.mode ?? "unknown" : "offline",profile:activeProfileKey))
-        }
-        if tabs.selectedSegment == 1 && window.isVisible && Date() >= nextHistoryRefresh {
-            updateHistory()
-            nextHistoryRefresh = Date().addingTimeInterval(10)
-        }
         graph.live = online ? status?.smoothedTemp : nil
-        graph.target = online ? status?.targetRPM : nil
+        graph.target = online ? status?.targets.first : nil
         graph.needsDisplay = true
         switch online ? status?.mode : nil {
         case "critical": stateLabel.stringValue = tr("高温全速")
@@ -510,13 +538,36 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
     func controlTextDidEndEditing(_ obj: Notification) {
         let i = graph.selected
         guard graph.curve.points.indices.contains(i) else { return }
-        if let t = Double(temperature.stringValue), let r = Double(speed.stringValue), t.isFinite, r.isFinite {
-            var draft = graph.curve
-            draft.move(i,to:t,rpm:r,limit:graph.limit)
-            if draft != graph.curve { checkpoint(); graph.curve = draft }
-            if draft.points[i].temp != t || draft.points[i].rpm != r { message(tr("已按相邻点和风扇范围调整")) }
+        let point = graph.curve.points[i]
+        let editingPercent = (obj.object as? NSTextField) === percentage
+        let field = editingPercent ? percentage : speed
+        let input = field.stringValue.trimmingCharacters(in: .whitespaces)
+        guard let t = Double(temperature.stringValue), t.isFinite else {
+            message(tr("请输入有效的温度和转速"))
+            sync()
+            return
+        }
+        var percent = point.percent
+        var adjusted = false
+        if editingPercent && input == tr("自动") {
+            percent = nil
+        } else if let value = Double(input), value.isFinite, value >= 0 {
+            if editingPercent {
+                if input != point.percent.map({ String(format: "%.2f", $0) }) { percent = value }
+            } else if value != graph.rpm(point) {
+                percent = graph.primary?.percent(at: value)
+                adjusted = graph.rpm(CurvePoint(temp: t, percent: percent)) != value
+            }
         } else {
             message(tr("请输入有效的温度和转速"))
+            sync()
+            return
+        }
+        var draft = graph.curve
+        draft.move(i, to: t, percent: percent)
+        if draft != graph.curve { checkpoint(); graph.curve = draft }
+        if adjusted || draft.points[i].temp != t || draft.points[i].percent != percent {
+            message(tr("已按相邻点和风扇范围调整"))
         }
         sync()
     }
@@ -555,7 +606,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         }
         var draft = graph.curve
         guard let gap = gaps.min(by: { abs($0.0-graph.selected-1) < abs($1.0-graph.selected-1) }),
-              let i = draft.insert(at: gap.1, limit:graph.limit) else { NSSound.beep(); return }
+              let i = draft.insert(at: gap.1) else { NSSound.beep(); return }
         checkpoint()
         graph.curve = draft
         graph.selected = i
@@ -589,7 +640,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         guard let previous = loaded else { return }
         powerRules.pending = nil
         do {
-            try store.commit(config,replacing:previous,limit:graph.limit)
+            try store.commit(config,replacing:previous)
             loaded = config
             if keepPreview {
                 graph.curve.enabled = config.enabled
@@ -613,11 +664,17 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         reveal()
         let ask = NSAlert()
         ask.messageText = tr("正在预览的调整还没应用")
-        ask.informativeText = tr("退出会放弃预览，后台继续执行已应用的设置。")
+        ask.informativeText = tr("退出会放弃预览，并将风扇交还 macOS。")
         ask.addButton(withTitle:tr("继续编辑"))
         ask.addButton(withTitle:tr("放弃并退出"))
         return ask.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
     }
+    func applicationWillTerminate(_ notification: Notification) {
+        timer?.invalidate()
+        session.end()
+        flushHistory()
+    }
+
     @objc func exitUI() { NSApp.terminate(nil) }
     @objc func reveal() {
         NSApp.activate(ignoringOtherApps:true)

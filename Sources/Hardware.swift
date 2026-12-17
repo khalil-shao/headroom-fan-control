@@ -25,8 +25,33 @@ public struct Fan: Identifiable, Equatable {
     public let max: Double
     public let manual: Bool
 
+    var valid: Bool {
+        min > 0 && max > min && max <= 20000 && (0...30000).contains(actual)
+            && (0...30000).contains(target)
+    }
+
+    func rpm(at percent: Double) -> Double {
+        let speed = min + (max - min) * Swift.min(100, Swift.max(0, percent)) / 100
+        return Swift.max(min, Swift.min(max, speed.rounded()))
+    }
+
+    func percent(at rpm: Double) -> Double? {
+        guard rpm > 0, valid else { return nil }
+        return Swift.max(0, Swift.min(100, (rpm - min) * 100 / (max - min)))
+    }
+
     public init(id: Int, actual: Double, target: Double, min: Double, max: Double, manual: Bool) {
         self.id = id; self.actual = actual; self.target = target; self.min = min; self.max = max; self.manual = manual
+    }
+}
+
+extension Array where Element == Fan {
+    var validFans: Bool {
+        !isEmpty && enumerated().allSatisfy { $0.offset == $0.element.id && $0.element.valid }
+    }
+
+    var speeds: String {
+        map { String(format: "%.0f", $0.actual) }.joined(separator: " / ")
     }
 }
 
@@ -34,6 +59,18 @@ public struct Fan: Identifiable, Equatable {
 /// Tp* / Te* / Ts* / Tm* = CPU core clusters (Te = M1–M4 efficiency cores), Tg* = GPU. Keys ending in "P" in the Ts range
 /// (Ts0P, Ts1P) are chassis/palm-rest sensors, not the die, so they're excluded.
 public final class Hardware {
+    static let model: String = {
+        var length = 0
+        guard sysctlbyname("hw.model", nil, &length, nil, 0) == 0, length > 0 else { return "?" }
+        var buffer = [CChar](repeating: 0, count: length)
+        guard sysctlbyname("hw.model", &buffer, &length, nil, 0) == 0 else { return "?" }
+        return String(cString: buffer)
+    }()
+
+    var canControl: Bool {
+        fanCount > 0 && (0..<fanCount).allSatisfy { smc.readDouble(modeKey($0)) != nil }
+    }
+
     public let smc: SMC
     public let cpuKeys: [String]
     public let gpuKeys: [String]
@@ -53,7 +90,9 @@ public final class Hardware {
         }
         cpuKeys = keys.filter { ["Tp", "Te", "Ts", "Tm"].contains(where: $0.hasPrefix) && !($0.hasPrefix("Ts") && $0.hasSuffix("P")) && plausible($0) }
         gpuKeys = keys.filter { $0.hasPrefix("Tg") && plausible($0) }
-        fanCount = Int(smc.readDouble("FNum") ?? 0)
+        // SMC fan keys reserve one digit for the fan index.
+        let count = smc.readDouble("FNum") ?? 0
+        fanCount = (1...10).contains(count) && count.rounded() == count ? Int(count) : 0
         lowerModeKey = (try? smc.read("F0md")) != nil
         hasFtst = (try? smc.read("Ftst")) != nil
     }
@@ -63,6 +102,7 @@ public final class Hardware {
     #if SERVICE
     private func writeRetrying(_ key: String, _ value: Double, attempts: Int, delay: useconds_t = 100_000) throws {
         for n in 1...attempts {
+            if value > 0 && !AppSession.isActive() { throw CancellationError() }
             do { try smc.write(key, value: value); return } catch { if n == attempts { throw error }; usleep(delay) }
         }
     }
@@ -86,8 +126,8 @@ public final class Hardware {
     public func fans() -> [Fan] {
         (0..<fanCount).map { i in
             Fan(id: i,
-                actual: smc.readDouble("F\(i)Ac") ?? 0,
-                target: smc.readDouble("F\(i)Tg") ?? 0,
+                actual: smc.readDouble("F\(i)Ac") ?? .nan,
+                target: smc.readDouble("F\(i)Tg") ?? .nan,
                 min: smc.readDouble("F\(i)Mn") ?? 0,
                 max: smc.readDouble("F\(i)Mx") ?? 0,
                 manual: (smc.readDouble(modeKey(i)) ?? 0) != 0)
@@ -98,6 +138,7 @@ public final class Hardware {
     // MARK: control (root only)
 
     public func setManual(fan i: Int, rpm: Double) throws {
+        guard AppSession.isActive() else { throw CancellationError() }
         if (smc.readDouble(modeKey(i)) ?? 0) != 1 { try unlock(fan: i) }
         try writeRetrying("F\(i)Tg", rpm, attempts: 10, delay: 50_000)
     }
@@ -109,13 +150,21 @@ public final class Hardware {
         guard hasFtst else { try smc.write(modeKey(i), value: 1); return }
         if (smc.readDouble("Ftst") ?? 0) != 1 {
             try writeRetrying("Ftst", 1, attempts: 100, delay: 50_000)
-            usleep(3_000_000)
+            for _ in 0..<12 {
+                usleep(250_000)
+                guard AppSession.isActive() else { throw CancellationError() }
+            }
         }
         try writeRetrying(modeKey(i), 1, attempts: 100)
     }
 
     public func setAuto(fan i: Int) throws {
         try smc.write(modeKey(i), value: 0)
+    }
+
+    var automatic: Bool {
+        if hasFtst && smc.readDouble("Ftst") != 0 { return false }
+        return fanCount > 0 && (0..<fanCount).allSatisfy { smc.readDouble(modeKey($0)) == 0 }
     }
 
     /// Hands every fan back to macOS. On M1–M4 clearing Ftst returns control to thermalmonitord.

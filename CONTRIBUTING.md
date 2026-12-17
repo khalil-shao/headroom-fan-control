@@ -4,7 +4,7 @@ English and Chinese reports are welcome. 欢迎使用中文或英文提交反馈
 
 ## Reproduce a problem
 
-Include the Headroom version, macOS version, model identifier from `sysctl -n hw.model`, selected curve and temperature source. Describe what you expected, what happened and how to reproduce it. Mention whether you used the bundled service or an existing Smart-enabled service. Redact personal curve names and account paths in screenshots. For hardware reports include fan count and RPM ranges.
+Include the Headroom version, macOS version, model identifier from `sysctl -n hw.model`, selected curve and temperature source. Describe what you expected, what happened and how to reproduce it. Include the Headroom service version. Redact personal curve names and account paths in screenshots. For hardware reports include fan count and RPM ranges from **Fan Status → Copy Status** or the read-only `./build/fancurved sensors` command.
 
 ## Check a change
 

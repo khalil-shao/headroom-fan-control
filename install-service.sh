@@ -26,6 +26,7 @@ if [[ "$(sysctl -n hw.model)" != "MacBookPro18,3" ]]; then
 fi
 
 codesign --verify --strict build/fancurved
+build/fancurved sensors
 umask 022
 if [[ ! -d /Library/PrivilegedHelperTools ]]; then
     install -d -m 755 -o root -g wheel /Library/PrivilegedHelperTools

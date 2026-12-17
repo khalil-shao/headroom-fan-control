@@ -3,8 +3,28 @@ import Foundation
 
 public struct CurvePoint: Codable, Hashable {
     public var temp: Double   // °C
-    public var rpm: Double
-    public init(temp: Double, rpm: Double) { self.temp = temp; self.rpm = rpm }
+    /// nil hands control to macOS. Zero is the minimum running speed.
+    public var percent: Double?
+
+    public init(temp: Double, percent: Double?) {
+        self.temp = temp
+        self.percent = percent
+    }
+
+    private enum CodingKeys: CodingKey { case temp, percent }
+
+    // Require an explicit null for automatic points so a missing key fails decoding.
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        temp = try fields.decode(Double.self, forKey: .temp)
+        percent = try fields.decode(Double?.self, forKey: .percent)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(temp, forKey: .temp)
+        try fields.encode(percent, forKey: .percent)
+    }
 }
 
 public struct FanConfig: Codable, Equatable {
@@ -22,17 +42,33 @@ public struct FanConfig: Codable, Equatable {
 
     public init() {}
 
-    /// Linear interpolation over the curve. Below the first point → first rpm, above the last → last rpm.
-    public func rpm(at temp: Double) -> Double {
-        let p = points.sorted { $0.temp < $1.temp }
-        guard let first = p.first, let last = p.last else { return 0 }
-        if temp <= first.temp { return first.rpm }
-        if temp >= last.temp { return last.rpm }
-        for (a, b) in zip(p, p.dropFirst()) where temp <= b.temp {
-            let f = (temp - a.temp) / max(b.temp - a.temp, 0.001)
-            return a.rpm + f * (b.rpm - a.rpm)
+    public var valid: Bool {
+        guard (2...61).contains(points.count), points.last?.percent == 100,
+              (1...20).contains(smoothing), (0...60).contains(spinUpDelay),
+              (80...100).contains(criticalTemp) else { return false }
+        var previousTemp = 29.0
+        var previousPercent = -1.0
+        for point in points {
+            guard (30...90).contains(point.temp), point.temp.rounded() == point.temp,
+                  point.temp > previousTemp else { return false }
+            if let percent = point.percent {
+                guard (0...100).contains(percent), percent >= previousPercent else { return false }
+                previousPercent = percent
+            } else if previousPercent >= 0 { return false }
+            previousTemp = point.temp
         }
-        return last.rpm
+        return true
+    }
+
+    /// Automatic points form a separate region below the first running point.
+    public func percent(at temp: Double) -> Double? {
+        guard let first = points.first, temp > first.temp else { return points.first?.percent }
+        for (a, b) in zip(points, points.dropFirst()) where temp <= b.temp {
+            if temp == b.temp { return b.percent }
+            guard let low = a.percent, let high = b.percent else { return nil }
+            return low + (high - low) * (temp - a.temp) / (b.temp - a.temp)
+        }
+        return points.last?.percent
     }
 }
 
@@ -41,13 +77,58 @@ public struct DaemonStatus: Codable, Equatable {
     public var updated: Date
     public var temp: Double?
     public var smoothedTemp: Double?
-    public var targetRPM: Double?
-    public var mode: String      // "curve", "auto", "critical", "error"
+    public var percent: Double?
+    public var targets: [Double]
+    public var mode: String
     public var message: String?
-    public init(updated: Date, temp: Double?, smoothedTemp: Double?, targetRPM: Double?, mode: String, message: String?) {
-        self.updated = updated; self.temp = temp; self.smoothedTemp = smoothedTemp
-        self.targetRPM = targetRPM; self.mode = mode; self.message = message
+    public var clientActive: Bool?
+}
+
+// The app holds an exclusive kernel lock for its lifetime. Closing the last
+// descriptor (including on SIGKILL) releases it even if the file remains.
+final class AppSession {
+    static let file = Paths.dir.appendingPathComponent("Headroom.session")
+    static let timeout: TimeInterval = 15
+    private var descriptor: Int32 = -1
+    private var renewed = Date.distantPast
+
+    #if !SERVICE
+    func renew(at file: URL = AppSession.file) {
+        if descriptor >= 0 && abs(renewed.timeIntervalSinceNow) < 4 { return }
+        if descriptor < 0 {
+            descriptor = open(file.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_EXLOCK, 0o600)
+            guard descriptor >= 0 else { return }
+        }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_nlink == 1, futimes(descriptor, nil) == 0 else {
+            end()
+            return
+        }
+        renewed = Date()
     }
+
+    func end() {
+        if descriptor >= 0 { close(descriptor) }
+        descriptor = -1
+    }
+
+    deinit { end() }
+    #endif
+
+    #if SERVICE || CHECK
+    static func isActive(at file: URL = AppSession.file, now: Date = Date()) -> Bool {
+        let fd = open(file.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_nlink == 1, flock(fd, LOCK_SH | LOCK_NB) == -1,
+              errno == EWOULDBLOCK else { return false }
+        let modified = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
+        return abs(now.timeIntervalSince1970 - modified) < timeout
+    }
+    #endif
 }
 
 public enum Paths {

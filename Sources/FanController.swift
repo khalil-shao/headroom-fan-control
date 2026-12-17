@@ -61,17 +61,15 @@ enum SmartTempPolicy {
     }
 
     #if SERVICE || CHECK
-    static func targetRPM(curve: FanConfig, smoothedBase: Double?, smoothedHotspot: Double?) -> Double? {
-        guard let hotspot = smoothedHotspot ?? smoothedBase else { return nil }
-        guard let base = smoothedBase else { return curve.rpm(at: hotspot) }
-        let baseRPM = curve.rpm(at: base)
-        let hotspotRPM = curve.rpm(at: hotspot)
-        let w = blendWeight(base: base, hotspot: hotspot)
-        var rpm = baseRPM + w * max(hotspotRPM - baseRPM, 0)
-        if hotspot >= highTempFloor {
-            rpm = max(rpm, hotspotRPM)
+    static func demand(curve: FanConfig, base: Double?, hotspot: Double) -> Double? {
+        let peak = curve.percent(at: hotspot)
+        guard let base, hotspot < highTempFloor else { return peak }
+        let weight = blendWeight(base: base, hotspot: hotspot)
+        // A cold average can cross the start threshold as the hotspot gains weight.
+        guard let low = curve.percent(at: base) else {
+            return curve.percent(at: base + weight * (hotspot - base))
         }
-        return rpm
+        return low + weight * max(0, (peak ?? low) - low)
     }
     #endif
 }
@@ -83,7 +81,7 @@ public struct FanController {
         public enum Action: Equatable {
             case handBack(reason: String?)
             case waitForSpinUp(remaining: Double)
-            case setManual(rpm: Double, mode: String)
+            case setManual(targets: [Double], mode: String)
         }
 
         public let action: Action
@@ -125,18 +123,16 @@ public struct FanController {
     public mutating func step(
         config: FanConfig,
         snapshot: SensorSnapshot,
-        fanMin: Double,
-        fanMax: Double,
+        fans: [Fan],
         now: Date = Date()
     ) -> Decision {
-        if lastSource != config.source {
+        let rawDisplay = snapshot.temperature(config.source)
+        if lastSource != config.source || !config.enabled || rawDisplay == nil {
             smoothedPrimary = nil
             smoothedHotspot = nil
             wantedSince = nil
             lastSource = config.source
         }
-
-        let rawDisplay = snapshot.temperature(config.source)
 
         guard config.enabled else {
             let wasActive = active
@@ -144,9 +140,18 @@ public struct FanController {
             let msg = wasActive ? "fans → macOS (curve disabled)" : nil
             return Decision(
                 action: .handBack(reason: "curve disabled"),
-                status: DaemonStatus(updated: now, temp: rawDisplay, smoothedTemp: nil, targetRPM: nil, mode: "auto", message: "curve disabled"),
+                status: DaemonStatus(updated: now, temp: rawDisplay, smoothedTemp: nil, percent: nil, targets: [], mode: "auto", message: "curve disabled"),
                 logMessage: msg
             )
+        }
+
+        guard config.valid, fans.validFans else {
+            reset()
+            smoothedPrimary = nil
+            smoothedHotspot = nil
+            return Decision(action: .handBack(reason: "invalid settings or fan readings"),
+                status: DaemonStatus(updated: now, temp: rawDisplay, smoothedTemp: nil,
+                    percent: nil, targets: [], mode: "error", message: "Invalid curve or fan readings"))
         }
 
         guard let rawDisplay else {
@@ -155,15 +160,15 @@ public struct FanController {
             let msg = wasActive ? "fans → macOS" : nil
             return Decision(
                 action: .handBack(reason: nil),
-                status: DaemonStatus(updated: now, temp: nil, smoothedTemp: nil, targetRPM: nil, mode: "error", message: "no temperature reading — macOS in control"),
+                status: DaemonStatus(updated: now, temp: nil, smoothedTemp: nil, percent: nil, targets: [], mode: "error", message: "no temperature reading — macOS in control"),
                 logMessage: msg
             )
         }
 
         let rawCritical: Double
         let smoothedDisplay: Double
-        let rawTarget: Double
-        let hystTarget: Double
+        let rawTarget: Double?
+        let hystTarget: Double?
         if config.source == .smart {
             let rawHotspot = snapshot.hottest ?? rawDisplay
             let sHotspot = smooth(previous: smoothedHotspot, raw: rawHotspot, smoothing: config.smoothing)
@@ -178,35 +183,35 @@ public struct FanController {
             smoothedDisplay = SmartTempPolicy.effectiveTemp(base: smoothedPrimary, hotspot: sHotspot) ?? sHotspot
 
             rawCritical = rawHotspot
-            rawTarget = SmartTempPolicy.targetRPM(curve: config, smoothedBase: smoothedPrimary, smoothedHotspot: sHotspot) ?? 0
-            hystTarget = SmartTempPolicy.targetRPM(
+            rawTarget = SmartTempPolicy.demand(curve: config, base: smoothedPrimary, hotspot: sHotspot)
+            hystTarget = SmartTempPolicy.demand(
                 curve: config,
-                smoothedBase: smoothedPrimary.map { $0 + hysteresis },
-                smoothedHotspot: sHotspot + hysteresis
-            ) ?? 0
+                base: smoothedPrimary.map { $0 + hysteresis },
+                hotspot: sHotspot + hysteresis
+            )
         } else {
             rawCritical = rawDisplay
             smoothedDisplay = smooth(previous: smoothedPrimary, raw: rawDisplay, smoothing: config.smoothing)
             smoothedPrimary = smoothedDisplay
             smoothedHotspot = nil
-            rawTarget = config.rpm(at: smoothedDisplay)
-            hystTarget = config.rpm(at: smoothedDisplay + hysteresis)
+            rawTarget = config.percent(at: smoothedDisplay)
+            hystTarget = config.percent(at: smoothedDisplay + hysteresis)
         }
 
         if rawCritical >= config.criticalTemp {
             let wasActive = active
-            let target = fanMax
+            let targets = fans.map(\.max)
             active = true
             wantedSince = nil
             let msg = wasActive ? nil : String(format: "critical %.1f °C → fans max", rawCritical)
             return Decision(
-                action: .setManual(rpm: target, mode: "critical"),
-                status: DaemonStatus(updated: now, temp: rawCritical, smoothedTemp: smoothedDisplay, targetRPM: target, mode: "critical", message: nil),
+                action: .setManual(targets: targets, mode: "critical"),
+                status: DaemonStatus(updated: now, temp: rawCritical, smoothedTemp: smoothedDisplay, percent: 100, targets: targets, mode: "critical", message: nil),
                 logMessage: msg
             )
         }
 
-        let wantActive = active ? (hystTarget >= fanMin) : (rawTarget >= fanMin)
+        let wantActive = (active ? hystTarget : rawTarget) != nil
 
         if !wantActive {
             let wasActive = active
@@ -215,11 +220,14 @@ public struct FanController {
             let msg = wasActive ? "fans → macOS (\(reason))" : nil
             return Decision(
                 action: .handBack(reason: reason),
-                status: DaemonStatus(updated: now, temp: rawDisplay, smoothedTemp: smoothedDisplay, targetRPM: nil, mode: "auto", message: "below curve minimum — macOS idle"),
+                status: DaemonStatus(updated: now, temp: rawDisplay, smoothedTemp: smoothedDisplay, percent: nil, targets: [], mode: "auto", message: "below curve minimum — macOS idle"),
                 logMessage: msg
             )
         }
 
+        // During cooldown the hysteresis band holds each fan at its minimum.
+        let percent = rawTarget ?? 0
+        let targets = fans.map { $0.rpm(at: percent) }
         var spinUpLog: String?
         if !active {
             let since = wantedSince ?? now
@@ -233,21 +241,20 @@ public struct FanController {
                         updated: now,
                         temp: rawDisplay,
                         smoothedTemp: smoothedDisplay,
-                        targetRPM: nil,
+                        percent: nil, targets: [],
                         mode: "auto",
                         message: String(format: "waiting — fans start in %.0f s if it stays warm", remaining)
                     )
                 )
             }
-            spinUpLog = String(format: "%.1f °C → fans on (%.0f rpm)", smoothedDisplay, max(rawTarget, fanMin))
+            spinUpLog = String(format: "%.1f °C → fans on (%.1f%%)", smoothedDisplay, percent)
         }
 
-        let target = min(max(rawTarget, fanMin), fanMax)
         active = true
         wantedSince = nil
         return Decision(
-            action: .setManual(rpm: target, mode: "curve"),
-            status: DaemonStatus(updated: now, temp: rawDisplay, smoothedTemp: smoothedDisplay, targetRPM: target, mode: "curve", message: nil),
+            action: .setManual(targets: targets, mode: "curve"),
+            status: DaemonStatus(updated: now, temp: rawDisplay, smoothedTemp: smoothedDisplay, percent: percent, targets: targets, mode: "curve", message: nil),
             logMessage: spinUpLog
         )
     }

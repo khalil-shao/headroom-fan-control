@@ -19,51 +19,42 @@ struct ConfigStore {
     func read() throws -> FanConfig {
         let data = try Data(contentsOf: file)
         let result = try JSONDecoder().decode(FanConfig.self, from: data)
-        guard (2...100).contains(result.points.count),
-              result.points.allSatisfy({ (0...150).contains($0.temp) && (0...30000).contains($0.rpm) })
-        else { throw StoreError.unsupported }
+        guard result.valid else { throw StoreError.unsupported }
         return result
     }
 
-    // Preserve any additional keys used by a newer backend.
-    func commit(_ value: FanConfig, replacing last: FanConfig, limit: Double) throws {
-        if value.enabled && !value.valid(limit: limit) { throw StoreError.invalid }
+    func commit(_ value: FanConfig, replacing last: FanConfig) throws {
+        if !value.valid { throw StoreError.invalid }
         let data = try Data(contentsOf: file)
         guard try JSONDecoder().decode(FanConfig.self, from: data) == last else { throw StoreError.changed }
-        guard var stored = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let edits = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any]
-        else { throw StoreError.unsupported }
-        stored.merge(edits) { _, new in new }
-        let output = try JSONSerialization.data(withJSONObject: stored, options: [.prettyPrinted, .sortedKeys])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let output = try encoder.encode(value)
         guard try Data(contentsOf: file) == data else { throw StoreError.changed }
         try output.write(to: file, options: .atomic)
     }
 }
 
 extension FanConfig {
-    func valid(limit: Double) -> Bool {
-        guard limit > 0, (2...61).contains(points.count),
-              (1...20).contains(smoothing), (0...60).contains(spinUpDelay),
-              (80...100).contains(criticalTemp),
-              let end = points.last, end.temp <= 90, end.rpm == limit else { return false }
-        return points.allSatisfy { (30...90).contains($0.temp) && (0...limit).contains($0.rpm) }
-            && zip(points, points.dropFirst()).allSatisfy { $1.temp - $0.temp >= 1 && $1.rpm >= $0.rpm }
-    }
-
-    mutating func move(_ index: Int, to temp: Double, rpm: Double, limit: Double) {
+    mutating func move(_ index: Int, to temp: Double, percent: Double?) {
         guard points.indices.contains(index) else { return }
-        let lower = index > 0 ? points[index - 1] : CurvePoint(temp: 29, rpm: 0)
-        let upper = index + 1 < points.count ? points[index + 1] : CurvePoint(temp: 91, rpm: limit)
+        let lower = index > 0 ? points[index - 1] : CurvePoint(temp: 29, percent: nil)
+        let upper = index + 1 < points.count ? points[index + 1] : CurvePoint(temp: 91, percent: 100)
         points[index].temp = max(lower.temp + 1, min(upper.temp - 1, temp.rounded()))
-        points[index].rpm = index == points.count - 1 ? limit : min(upper.rpm, max(lower.rpm, rpm.rounded()))
+        guard index < points.count - 1 else { return }
+        if let percent, let ceiling = upper.percent {
+            points[index].percent = min(ceiling, max(lower.percent ?? 0, percent))
+        } else {
+            points[index].percent = lower.percent
+        }
     }
 
-    mutating func insert(at temp: Double, limit: Double) -> Int? {
+    mutating func insert(at temp: Double) -> Int? {
         let t = temp.rounded()
-        guard (30...90).contains(t), !points.contains(where: { abs($0.temp - t) < 1 }),
+        guard (30...90).contains(t), !points.contains(where: { $0.temp == t }),
               let index = points.firstIndex(where: { $0.temp > t }) else { return nil }
-        let estimate = min(limit, rpm(at: t).rounded())
-        points.insert(CurvePoint(temp: t, rpm: estimate), at: index)
+        let point = CurvePoint(temp: t, percent: percent(at: t))
+        points.insert(point, at: index)
         return index
     }
 }
@@ -71,36 +62,34 @@ extension FanConfig {
 enum Library {
     static let presetNames = ["smart-quiet", "smart-balanced", "smart-cool", "smart-full"]
 
-    static func load(limit: Double) -> Profiles {
+    static func load() -> Profiles {
         let data = UserDefaults.standard.data(forKey: "curves")
-            ?? UserDefaults(suiteName: "local.fancurve.app")?.data(forKey: "customProfiles")
         let saved = data.flatMap { try? JSONDecoder().decode(Profiles.self, from: $0) } ?? [:]
-        return profiles(limit: limit, saved: saved)
+        return profiles(saved: saved)
     }
 
-    static func profiles(limit: Double, saved: Profiles) -> Profiles {
-        // Both the original import and Breeze 1.0 saved built-ins next to user curves.
+    static func profiles(saved: Profiles) -> Profiles {
         var curves = saved.filter { name, points in
             var config = FanConfig()
             config.points = points
-            return !presetNames.contains(name) && config.valid(limit: limit)
+            return !presetNames.contains(name) && config.valid
         }
-        func curve(_ points: [(Double, Double)]) -> [CurvePoint] {
-            points.map { CurvePoint(temp: $0.0, rpm: min(limit, $0.1)) }
+        func curve(_ points: [(Double, Double?)]) -> [CurvePoint] {
+            points.map { CurvePoint(temp: $0.0, percent: $0.1) }
         }
         curves["smart-quiet"] = curve([
-            (40, 0), (46, 1200), (50, 1750), (55, 2100), (60, 2400), (65, 2700),
-            (70, 3000), (75, 3450), (80, 4150), (85, 5050), (90, limit)
+            (40, nil), (46, 0.0), (50, 12.0114), (55, 19.6549), (60, 26.2066), (65, 32.7582),
+            (70, 39.3099), (75, 49.1374), (80, 64.4245), (85, 84.0795), (90, 100)
         ])
         curves["smart-balanced"] = curve([
-            (40, 0), (45, 1500), (50, 2250), (55, 2750), (60, 3200), (65, 3550),
-            (70, 3950), (75, 4400), (80, 4850), (85, 5400), (90, limit)
+            (40, nil), (44, 0), (45, 6.5516), (50, 22.9308), (55, 33.8502), (60, 43.6777), (65, 51.3212),
+            (70, 60.0568), (75, 69.8843), (80, 79.7117), (85, 91.7231), (90, 100)
         ])
         curves["smart-cool"] = curve([
-            (40, 0), (45, 1800), (50, 2700), (55, 3300), (60, 3800), (65, 4150),
-            (70, 4550), (75, 5000), (80, 5450), (85, limit)
+            (40, nil), (43, 0), (45, 13.1033), (50, 32.7582), (55, 45.8615), (60, 56.781), (65, 64.4245),
+            (70, 73.1601), (75, 82.9876), (80, 92.815), (85, 100)
         ])
-        curves["smart-full"] = curve([(30, limit), (90, limit)])
+        curves["smart-full"] = curve([(30, 100), (90, 100)])
         return curves
     }
 

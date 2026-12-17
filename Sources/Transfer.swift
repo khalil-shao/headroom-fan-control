@@ -7,19 +7,17 @@ struct SavedCurve: Codable {
     let points: [CurvePoint]
 
     init(name:String, points:[CurvePoint]) {
-        version = 1
+        version = 2
         self.name = name
         self.points = points
     }
 
-    static func read(_ data:Data, limit:Double) throws -> SavedCurve {
+    static func read(_ data:Data) throws -> SavedCurve {
         guard data.count <= 65536 else { throw StoreError.unsupported }
         let file = try JSONDecoder().decode(SavedCurve.self,from:data)
         var config = FanConfig()
         config.points = file.points
-        guard file.version == 1, config.valid(limit:limit),
-              file.points.first?.temp ?? 91 < 90,
-              file.points.allSatisfy({ $0.temp.rounded() == $0.temp && $0.rpm.rounded() == $0.rpm }) else {
+        guard file.version == 2, config.valid else {
             throw StoreError.invalid
         }
         return file
@@ -59,7 +57,7 @@ extension Panel {
                 let file = try FileHandle(forReadingFrom:url)
                 defer { try? file.close() }
                 let data = try file.read(upToCount:65537) ?? Data()
-                let result = try SavedCurve.read(data,limit:self.graph.limit)
+                let result = try SavedCurve.read(data)
                 self.checkpoint()
                 self.graph.curve.points = result.points
                 self.editingName = nil
