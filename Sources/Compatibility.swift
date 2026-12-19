@@ -41,9 +41,33 @@ struct ControlVerification: Codable, Equatable {
 }
 
 #if SERVICE || CHECK
+struct ControlRecovery {
+    private(set) var sleeping = false
+    private var resumeAt: TimeInterval = 0
+    private var retried = false
+
+    mutating func sleep() { sleeping = true }
+
+    mutating func settle(now: TimeInterval) {
+        sleeping = false
+        resumeAt = now + 4
+    }
+
+    func waiting(now: TimeInterval, critical: Bool) -> Bool {
+        sleeping || (!critical && now < resumeAt)
+    }
+
+    mutating func retryStall(critical: Bool) -> Bool {
+        guard !critical, !retried else { return false }
+        retried = true
+        return true
+    }
+}
+
 /// Compare a fresh SMC sample to previously written targets, before the next write.
 struct FanFeedback {
     private var recent: [[Double]] = []
+    var hasTargets: Bool { !recent.isEmpty }
     private var modeMisses: [Int] = []
     private var speedMisses: [Int] = []
     private var consecutiveMatches = 0
@@ -59,7 +83,7 @@ struct FanFeedback {
     }
 
     enum Result: Equatable {
-        case waiting, matched, failed(String)
+        case waiting, matched, stalled(String), failed(String)
     }
 
     mutating func check(_ fans: [Fan]) -> Result {
@@ -68,18 +92,22 @@ struct FanFeedback {
             return .failed("Fan readings unavailable")
         }
         var matched = true
+        var stalledFan: Int?
         for (index, fan) in fans.enumerated() {
             let accepted = fan.manual && abs(fan.target - expected[index]) <= 50
             // Allow mechanical lag when the curve changes during spin-up.
-            let tracking = fan.actual > 0 && recent.contains { targets in
-                let rpm = targets[index]
-                return abs(fan.actual - rpm) <= max(200, rpm * 0.10)
+            let tracking = recent.contains { targets in
+                Fan.tracking(actual: fan.actual, target: targets[index])
             }
             modeMisses[index] = accepted ? 0 : modeMisses[index] + 1
             speedMisses[index] = tracking ? 0 : speedMisses[index] + 1
             if modeMisses[index] >= 2 { return .failed("Fan \(index + 1) rejected mode or target RPM") }
-            if speedMisses[index] >= 6 { return .failed("Fan \(index + 1) did not reach the requested speed") }
+            if speedMisses[index] >= 6 && stalledFan == nil { stalledFan = index }
             matched = matched && accepted && tracking
+        }
+        // Check every mode first. A rejected command must never trigger a speed retry.
+        if let stalledFan {
+            return .stalled("Fan \(stalledFan + 1) did not reach the requested speed")
         }
         consecutiveMatches = matched ? consecutiveMatches + 1 : 0
         return consecutiveMatches >= 2 ? .matched : .waiting

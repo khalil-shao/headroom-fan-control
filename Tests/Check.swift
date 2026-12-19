@@ -105,7 +105,29 @@ private func checkCompatibility() {
         precondition(feedback.check([pair[0], stuck]) == .waiting)
     }
     feedback.sent(targets)
-    guard case .failed = feedback.check([pair[0], stuck]) else { fatalError("Missed stalled fan") }
+    guard case .stalled = feedback.check([pair[0], stuck]) else { fatalError("Missed stalled fan") }
+    var recovery = ControlRecovery()
+    recovery.sleep()
+    precondition(recovery.waiting(now: 100, critical: true))
+    recovery.settle(now: 100)
+    precondition(recovery.waiting(now: 103, critical: false))
+    precondition(!recovery.waiting(now: 103, critical: true))
+    precondition(!recovery.waiting(now: 104, critical: false))
+    precondition(!recovery.retryStall(critical: true))
+    precondition(recovery.retryStall(critical: false))
+    recovery.settle(now: 105)
+    precondition(!recovery.retryStall(critical: false))
+    feedback = FanFeedback()
+    let firstStopped = Fan(id: 0, actual: 0, target: targets[0], min: 1200, max: 5779, manual: true)
+    for tick in 1...5 {
+        feedback.sent(targets)
+        precondition(feedback.check([firstStopped, tick == 5 ? rejected : pair[1]]) == .waiting)
+    }
+    feedback.sent(targets)
+    guard case .failed = feedback.check([firstStopped, rejected]) else { fatalError("Rejection must take priority") }
+    precondition(!Fan.tracking(actual: 0, target: 1200))
+    precondition(Fan.tracking(actual: 3300, target: 3000))
+    precondition(!Fan.tracking(actual: 3301, target: 3000))
     feedback = FanFeedback()
     feedback.sent(targets)
     guard case .failed = feedback.check([pair[0]]) else { fatalError("Missed fan loss") }

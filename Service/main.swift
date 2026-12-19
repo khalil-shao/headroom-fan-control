@@ -1,4 +1,6 @@
 import Foundation
+import IOKit
+import IOKit.pwr_mgt
 // FanCurve (MIT), copyright 2026 Thijs De Clerck. See FanCurve-LICENSE.txt.
 
 // fancurved — applies the fan curve from /Library/Application Support/FanCurve/config.json.
@@ -36,8 +38,7 @@ case "sensors", "preflight":
     exit(0)
 
 case "auto":
-    hw.setAllAuto()
-    guard hw.automatic else { fail("Could not confirm automatic fan control") }
+    guard hw.setAllAuto() else { fail("Could not confirm automatic fan control") }
     print("fans returned to macOS control")
     exit(0)
 
@@ -67,13 +68,26 @@ var releasePending = true
 var releaseAttempts = 0
 var feedback = FanFeedback()
 var verification = ControlVerification()
-var testingHandoff = false
+var recovery = ControlRecovery()
+var powerPort: IONotificationPortRef?
+var powerNotifier: io_object_t = 0
+var powerConnection: io_connect_t = 0
+let powerRoot = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+var wasDark = false
+
+func darkWake() -> Bool {
+    // IOPM.h: kIOPMSystemCapabilityGraphics. Display sleep alone keeps this bit.
+    guard powerRoot != 0, let flags = IORegistryEntryCreateCFProperty(
+        powerRoot, "System Capabilities" as CFString, kCFAllocatorDefault, 0
+    )?.takeRetainedValue() as? NSNumber else { return false }
+    return flags.intValue & Int(kIOPMSystemCapabilityGraphics) == 0
+}
 
 @discardableResult
 func handBack(_ reason: String) -> Bool {
-    let wasControlling = controller.active || testingHandoff || verification.handoff == .checking
-    if !hw.automatic { hw.setAllAuto() }
-    releasePending = !hw.automatic
+    // step() can already have reset controller.active on a transition to auto.
+    let wasControlling = controller.active || feedback.hasTargets || verification.handoff == .checking
+    releasePending = (wasControlling || !hw.automatic) && !hw.setAllAuto()
     releaseAttempts = releasePending ? releaseAttempts + 1 : 0
     if wasControlling {
         verification.handoff = releasePending ? .checking : .passed
@@ -87,8 +101,10 @@ func handBack(_ reason: String) -> Bool {
     }
     feedback = FanFeedback()
     if verification.control == .checking { verification.control = .untested }
-    if !testingHandoff || verification.blocked { controller.reset() }
-    if !releasePending || verification.blocked { testingHandoff = false }
+    controller.reset()
+    if wasControlling && !releasePending && !recovery.sleeping {
+        recovery.settle(now: ProcessInfo.processInfo.systemUptime)
+    }
     return !releasePending
 }
 
@@ -103,9 +119,8 @@ func publish(_ status: DaemonStatus, clientActive: Bool) {
     Paths.save(report)
 }
 
-func suspendControl() {
-    testingHandoff = false
-    if controller.active || releasePending { handBack("Headroom session ended") }
+func suspendControl(_ reason: String = "Headroom session ended") {
+    if controller.active || releasePending { handBack(reason) }
     controller = FanController(interval: interval, hysteresis: hysteresis)
     publish(DaemonStatus(updated: Date(), temp: nil, smoothedTemp: nil, percent: nil,
                          targets: [], mode: "auto", message: "Headroom inactive"), clientActive: false)
@@ -146,8 +161,13 @@ func blockControl(_ reason: String) {
 }
 
 func tick() {
-    guard AppSession.isActive() else {
-        suspendControl()
+    let dark = darkWake()
+    if wasDark && !dark && !recovery.sleeping {
+        recovery.settle(now: ProcessInfo.processInfo.systemUptime)
+    }
+    wasDark = dark
+    guard !dark, !recovery.sleeping, AppSession.isActive() else {
+        suspendControl(dark ? "dark wake" : "Headroom session ended")
         return
     }
     if releasePending && !handBack("retry") {
@@ -163,12 +183,19 @@ func tick() {
         }
         verification = ControlVerification()
     }
+    if !config.enabled { recovery = ControlRecovery() }
     let snapshot = hw.sensorSnapshot()
     let fans = hw.fans()
     if config.enabled, let issue = HardwareIssue.check(fans: fans, snapshot: snapshot,
                                                       controls: hw.canControl, source: config.source) {
         if controller.active { blockControl(AppLanguage.english.text(issue.rawValue)) }
         else { showFailure(AppLanguage.english.text(issue.rawValue)) }
+        return
+    }
+    let critical = (snapshot.hottest ?? 0) >= config.criticalTemp
+    if config.enabled && recovery.waiting(now: ProcessInfo.processInfo.systemUptime, critical: critical) {
+        publish(DaemonStatus(updated: Date(), temp: snapshot.temperature(config.source), smoothedTemp: nil,
+                             percent: nil, targets: [], mode: "auto", message: "Waiting for system control"), clientActive: true)
         return
     }
     let wasActive = controller.active
@@ -179,15 +206,26 @@ func tick() {
         if wasActive { handBack("automatic control") }
     case .setManual(let targets, let mode):
         switch feedback.check(fans) {
+        case .stalled(let reason):
+            log("stall: actual=\(fans.speeds) targets=\(fans.map(\.target)) manual=\(fans.map(\.manual))")
+            guard recovery.retryStall(critical: critical) else {
+                blockControl(reason)
+                return
+            }
+            verification.control = .untested
+            handBack("speed verification retry")
+            publish(DaemonStatus(updated: Date(), temp: status.temp, smoothedTemp: nil,
+                                 percent: nil, targets: [], mode: "auto", message: "Waiting for system control"), clientActive: true)
+            return
         case .failed(let reason):
             blockControl(reason)
             return
         case .matched:
             verification.control = .passed
-            // Exercise handoff once, outside the hot range. Leave a full tick for macOS.
+            // Exercise handoff once, outside the hot range. Verify again after reacquiring.
             if verification.handoff == .untested, mode != "critical",
                let hotspot = snapshot.hottest, hotspot < min(85, config.criticalTemp - 5) {
-                testingHandoff = true
+                verification.control = .untested
                 handBack("first control check")
                 publish(DaemonStatus(updated: Date(), temp: status.temp, smoothedTemp: status.smoothedTemp,
                                      percent: nil, targets: [], mode: "auto", message: "Testing handoff"),
@@ -222,6 +260,29 @@ func tick() {
 
 try? FileManager.default.createDirectory(at: Paths.dir, withIntermediateDirectories: true)
 log("fancurved started — \(hw.fanCount) fans, \(hw.cpuKeys.count) CPU sensors, \(hw.gpuKeys.count) GPU sensors")
+// IOMessage.h macros are unavailable in Swift. Release before acknowledging sleep.
+let canSleep: UInt32 = 0xe0000270
+let willSleep: UInt32 = 0xe0000280
+let poweredOn: UInt32 = 0xe0000300
+powerConnection = IORegisterForSystemPower(nil, &powerPort, { _, _, message, argument in
+    switch message {
+    case canSleep, willSleep:
+        if message == willSleep {
+            recovery.sleep()
+            suspendControl("system sleep")
+        }
+        IOAllowPowerChange(powerConnection, Int(bitPattern: argument))
+    case poweredOn:
+        log("system wake — waiting for hardware")
+        recovery.settle(now: ProcessInfo.processInfo.systemUptime)
+    default: break
+    }
+}, &powerNotifier)
+if powerConnection != 0, let powerPort {
+    IONotificationPortSetDispatchQueue(powerPort, .main)
+} else {
+    log("Power notifications unavailable")
+}
 let timer = DispatchSource.makeTimerSource(queue: .main)
 timer.schedule(deadline: .now(), repeating: interval)
 timer.setEventHandler(handler: tick)

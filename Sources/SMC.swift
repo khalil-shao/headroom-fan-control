@@ -11,6 +11,7 @@ public enum SMCError: Error, CustomStringConvertible {
     case callFailed(kern_return_t, UInt8)
     case keyNotFound(String)
     case badType(String, String)
+    case unconfirmed(String)
 
     public var description: String {
         switch self {
@@ -19,6 +20,7 @@ public enum SMCError: Error, CustomStringConvertible {
         case .callFailed(let r, let s): return "SMC call failed (kr=\(r), smc=\(s)) – writes need root"
         case .keyNotFound(let k): return "SMC key \(k) not found"
         case .badType(let k, let t): return "SMC key \(k) has unsupported type \(t)"
+        case .unconfirmed(let key): return "SMC did not confirm \(key)"
         }
     }
 }

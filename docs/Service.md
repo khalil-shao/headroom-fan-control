@@ -22,6 +22,10 @@ On each two-second tick the service checks the previous request. Two consecutive
 
 服务每两秒核对上一轮指令，连续两轮符合要求即通过调速验证。模式或目标异常连续两轮（目标误差超过 50 RPM）、实际转速连续六轮偏差过大或写入失败时，服务尝试交还系统。考虑风扇加减速延迟，实际转速可匹配最近三轮目标中的任意一个，允许偏差取 200 RPM 和目标值 10% 中较大者。首次接管测试会等到热点低于 85°C 且低于紧急阈值至少 5°C 时执行。交还过程未完成时服务会重试。调速失败后，选择「系统自动」并等待确认后再试。
 
+Before sleep the service requests automatic control and discards previous samples. During a detected maintenance wake it leaves control with macOS. After full wake or confirmed handoff, ordinary control waits four seconds before the configured startup delay. Critical cooling bypasses both delays. A speed mismatch permits one automatic retry per curve session after a confirmed handoff. A second stall, rejected command or failed write requires a reset through System Auto.
+
+睡眠前服务会尝试交还系统并清空旧采样，检测到后台唤醒时由 macOS 控制。正常唤醒或确认交还后，普通调速先等 4 秒，再按配置执行启动延迟。紧急全速会跳过这两段等待。每次启用曲线期间，非紧急状态下首次转速持续异常允许在确认交还后自动重试一次。再次异常、指令被拒或写入失败时，需切换到「系统自动」重置。
+
 ## Compatibility · 兼容性
 
 Headroom 2.3 uses the same file locations and launchd label as FanCurve. Use the Headroom 2.3 service, app and curves together. For an upgrade, first select System Auto in the old app and verify that every fan has returned to automatic control. Back up your configuration, quit the old app and remove its service using its own removal instructions. Move the old configuration directory to a backup before running the fresh installer.

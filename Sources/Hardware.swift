@@ -30,6 +30,10 @@ public struct Fan: Identifiable, Equatable {
             && (0...30000).contains(target)
     }
 
+    static func tracking(actual: Double, target rpm: Double) -> Bool {
+        actual > 0 && abs(actual - rpm) <= Swift.max(200, rpm * 0.10)
+    }
+
     func rpm(at percent: Double) -> Double {
         let speed = min + (max - min) * Swift.min(100, Swift.max(0, percent)) / 100
         return Swift.max(min, Swift.min(max, speed.rounded()))
@@ -155,28 +159,44 @@ public final class Hardware {
     #if SERVICE
     // MARK: control (root only)
 
+    // Mode writes are asynchronous. Require three consistent samples after the write.
+    private func waitForMode(_ matches: () -> Bool) -> Bool {
+        var consecutive = 0
+        for _ in 0..<30 {
+            usleep(50_000)
+            consecutive = matches() ? consecutive + 1 : 0
+            if consecutive == 3 { return true }
+        }
+        return false
+    }
+
     public func setManual(fan i: Int, rpm: Double) throws {
         guard modeKeys.indices.contains(i), let minRPM = smc.readDouble("F\(i)Mn"),
               let maxRPM = smc.readDouble("F\(i)Mx"), rpm >= minRPM, rpm <= maxRPM,
               validSwitch(modeKey(i)) else { throw SMCError.badType("F\(i)Tg", "invalid fan limits or mode") }
         guard AppSession.isActive() else { throw CancellationError() }
-        if smc.readDouble(modeKey(i)) != 1 { try unlock(fan: i) }
-        try writeRetrying("F\(i)Tg", rpm, attempts: 10, delay: 50_000)
-    }
-
-    /// Puts a fan in manual mode. M5: direct mode write. M1–M4: set Ftst, wait for
-    /// thermalmonitord to yield (~3 s), then retry the mode write (same sequence as Stats).
-    private func unlock(fan i: Int) throws {
-        if (try? smc.write(modeKey(i), value: 1)) != nil { return }
-        guard hasFtst else { try smc.write(modeKey(i), value: 1); return }
-        if (smc.readDouble("Ftst") ?? 0) != 1 {
+        // A successful mode write alone does not prove thermalmonitord has yielded.
+        let acquiring = hasFtst && smc.readDouble("Ftst") != 1
+        if acquiring {
             try writeRetrying("Ftst", 1, attempts: 100, delay: 50_000)
             for _ in 0..<12 {
                 usleep(250_000)
                 guard AppSession.isActive() else { throw CancellationError() }
             }
         }
-        try writeRetrying(modeKey(i), 1, attempts: 100)
+        if acquiring && smc.readDouble("Ftst") != 1 {
+            throw SMCError.unconfirmed("Ftst")
+        }
+        if smc.readDouble(modeKey(i)) != 1 {
+            try writeRetrying(modeKey(i), 1, attempts: hasFtst ? 100 : 1)
+            guard waitForMode({ smc.readDouble(modeKey(i)) == 1 }) else {
+                throw SMCError.unconfirmed(modeKey(i))
+            }
+        } else if !acquiring, smc.readDouble("F\(i)Tg") == rpm,
+                  let actual = smc.readDouble("F\(i)Ac"), Fan.tracking(actual: actual, target: rpm) {
+            return
+        }
+        try writeRetrying("F\(i)Tg", rpm, attempts: 10, delay: 50_000)
     }
 
     public func setAuto(fan i: Int) throws {
@@ -189,9 +209,11 @@ public final class Hardware {
     }
 
     /// Hands every fan back to macOS. On M1–M4 clearing Ftst returns control to thermalmonitord.
-    public func setAllAuto() {
+    @discardableResult
+    public func setAllAuto() -> Bool {
         if hasFtst, (smc.readDouble("Ftst") ?? 0) != 0 { try? writeRetrying("Ftst", 0, attempts: 10, delay: 50_000) }
         for i in 0..<fanCount { try? setAuto(fan: i) }
+        return waitForMode { automatic }
     }
     #endif
 }
