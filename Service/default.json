@@ -17,5 +17,5 @@
   ],
   "smoothing": 9,
   "criticalTemp": 95,
-  "spinUpDelay": 5
+  "spinUpDelay": 10
 }
