@@ -23,7 +23,13 @@ Want to test your Mac? Follow the [hardware testing guide](docs/HardwareTesting.
 
 ## Download
 
-Download `Headroom-2.3.0-macOS-arm64.zip` from [Releases](https://github.com/khalil-shao/headroom-fan-control/releases/tag/v2.3.0). Extract the archive and open its folder in Terminal. The app and matching service are in `build/`. Follow [First run](#first-run) below. The binaries use ad hoc signatures and have no Apple notarization. macOS may block them. You can also build from source.
+**Download [Headroom-2.3.0-macOS-arm64.dmg](https://github.com/khalil-shao/headroom-fan-control/releases/download/v2.3.0/Headroom-2.3.0-macOS-arm64.dmg)**
+
+1. Open the DMG and drag **Headroom** into **Applications**. For monitoring only, open Headroom from Applications.
+2. For fan control on a fresh installation, quit other fan controllers, double-click **Headroom Fan Service.pkg** in the DMG and authorize installation. The service checks your hardware and starts in **System Auto**. If you already have a FanCurve or Headroom service, follow the [replacement guide](docs/Service.md) first.
+3. Open Headroom from Applications and check **Fan Status**.
+
+The app uses an ad hoc signature. The service installer is unsigned. Neither is notarized. If macOS blocks a file you trust, go to **System Settings → Privacy & Security → Open Anyway** after trying to open it.
 
 ## Build and test
 
@@ -36,7 +42,9 @@ Use Xcode or the Command Line Tools with Swift and the macOS SDK. Run from the r
 
 The tests use simulated sensors, isolated preferences and temporary files. The build produces `build/Headroom.app` and `build/fancurved`. Both commands run as your normal user.
 
-## First run
+Run `./Tools/package.sh` after building to create the DMG in `build/`.
+
+## First run from source
 
 1. Run `./build/fancurved sensors` to inspect temperatures and fan limits. Check that all fans report plausible minimum and maximum speeds. Quit other fan controllers.
 2. For a **fresh installation**, review [the installer](install-service.sh) and run `sudo ./install-service.sh`. This installs a root launch daemon for fan writes and starts in **System Auto**. The installer stops if it detects existing FanCurve files or a running service.

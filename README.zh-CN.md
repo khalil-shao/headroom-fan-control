@@ -23,7 +23,13 @@ Headroom 是为 Apple Silicon Mac 开发的菜单栏工具。你可以自己画�
 
 ## 下载
 
-从 [GitHub Releases](https://github.com/khalil-shao/headroom-fan-control/releases/tag/v2.3.0) 下载 `Headroom-2.3.0-macOS-arm64.zip`。解压后在终端进入解压目录，应用和配套服务位于 `build/`，按下方[第一次使用](#第一次使用)的步骤安装。预编译文件采用临时签名，未经 Apple 公证，macOS 可能会阻止运行。也可以自行从源码构建。
+**下载 [Headroom-2.3.0-macOS-arm64.dmg](https://github.com/khalil-shao/headroom-fan-control/releases/download/v2.3.0/Headroom-2.3.0-macOS-arm64.dmg)**
+
+1. 双击打开 DMG，把 **Headroom** 拖到 **Applications（应用程序）**。只想看温度和转速，直接从「应用程序」打开 Headroom 即可。
+2. 首次安装调速服务时，退出其他风扇控制软件，双击 DMG 里的 **Headroom Fan Service.pkg**，按提示授权。安装程序会检查硬件，初始模式为「系统自动」。已装过 FanCurve 或 Headroom 后台服务的用户，请先看[服务更换说明](docs/Service.md)。
+3. 从「应用程序」打开 Headroom，点击「风扇状态」检查服务和各风扇。
+
+应用采用临时签名，服务安装包未签名，两者均未经 Apple 公证。如果 macOS 阻止打开，确认文件来源可信后，可前往「系统设置 → 隐私与安全性」点「仍要打开」。
 
 ## 构建与测试
 
@@ -36,7 +42,9 @@ Headroom 是为 Apple Silicon Mac 开发的菜单栏工具。你可以自己画�
 
 测试使用模拟读数、独立偏好设置与临时文件。构建产物为 `build/Headroom.app` 和 `build/fancurved`。这两个命令均可用普通用户权限执行。
 
-## 第一次使用
+构建后执行 `./Tools/package.sh` 可在 `build/` 下生成 DMG。
+
+## 从源码构建后第一次使用
 
 1. 在适配机型上运行 `./build/fancurved sensors` 只读检查传感器。确认各风扇均有合理的最低、最高转速。退出其他风扇调速应用。
 2. **首次安装服务**时，先查看[安装脚本](install-service.sh)，再运行 `sudo ./install-service.sh`。后台通过管理员权限写入风扇控制器，初始模式为「系统自动」。遇到已有的 FanCurve 服务或配置时，脚本会停止。

@@ -8,7 +8,7 @@ Headroom 2.3 targets fan-equipped Apple Silicon Macs running macOS 14 or later, 
 
 ### 1. Read the sensors
 
-[Download and extract the release](../README.md#download) or [build from source](../README.md#build-and-test). In Terminal, open the folder containing `build/` and run as a normal user:
+For the command-line checks, [build from source](../README.md#build-and-test). In Terminal, open the folder containing `build/` and run as a normal user:
 
 ~~~sh
 ./build/fancurved sensors
@@ -52,7 +52,7 @@ Headroom 2.3 适用于运行 macOS 14 及以上版本、带风扇的 Apple Silic
 
 ### 1. 只读检测
 
-[下载并解压发布包](../README.zh-CN.md#下载)，或[从源码构建](../README.zh-CN.md#构建与测试)。在终端进入能看到 `build/` 的目录，用普通用户权限运行：
+命令行检测需要先[从源码构建](../README.zh-CN.md#构建与测试)。在终端进入能看到 `build/` 的目录，用普通用户权限运行：
 
 ~~~sh
 ./build/fancurved sensors
