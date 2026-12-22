@@ -59,8 +59,16 @@ func log(_ msg: String) {
     let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"
     print("\(f.string(from: Date())) \(msg)")
 }
-var lastConfigMTime: Date?
-var config = Paths.loadConfig()
+// All SMC and controller state belongs to this serial queue. The main queue
+// signals cancellation immediately, including during an Ftst acquisition.
+let controlQueue = DispatchQueue(label: "local.fancurve.control")
+let lifecycleLock = NSLock()
+var sleeping = false
+var terminating = false
+var cancelled: Bool { lifecycleLock.withLock { sleeping || terminating } }
+var settings = ServiceConfig()
+// Consume a spike observed during acquisition on the very next control tick.
+var pendingSpike: SensorSnapshot?
 
 // After a service restart, check for leftover manual control once. Once released,
 // leave the hardware alone while the app is absent.
@@ -110,11 +118,12 @@ func handBack(_ reason: String) -> Bool {
 
 func publish(_ status: DaemonStatus, clientActive: Bool) {
     var report = status
+    report.updated = Date()
     report.clientActive = clientActive
     report.verification = verification
     if releasePending {
         report.mode = releaseAttempts >= 3 ? "error" : "releasing"
-        report.message = "Waiting for system control"
+        report.message = releaseAttempts >= 3 ? verification.failure : "Waiting for system control"
     }
     Paths.save(report)
 }
@@ -131,20 +140,29 @@ for sig in [SIGTERM, SIGINT, SIGHUP] {
     signal(sig, SIG_IGN)
     let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
     src.setEventHandler {
-        if controller.active || releasePending { handBack("signal \(sig)") }
-        log("stopped")
-        exit(0)
+        guard lifecycleLock.withLock({
+            if terminating { return false }
+            terminating = true
+            return true
+        }) else { return }
+        controlQueue.async {
+            for _ in 0..<3 {
+                if handBack("signal \(sig)") { break }
+            }
+            let message = releasePending ? "Could not return every fan to macOS" : "Headroom inactive"
+            if releasePending {
+                verification.handoff = .failed
+                verification.failure = message
+            }
+            publish(DaemonStatus(updated: Date(), temp: nil, smoothedTemp: nil, percent: nil,
+                                 targets: [], mode: releasePending ? "error" : "auto", message: message),
+                    clientActive: false)
+            log(message)
+            exit(releasePending ? 1 : 0)
+        }
     }
     src.resume()
     signalSources.append(src)
-}
-
-func reloadConfigIfChanged() {
-    let mtime = (try? FileManager.default.attributesOfItem(atPath: Paths.config.path))?[.modificationDate] as? Date
-    guard mtime != lastConfigMTime else { return }
-    lastConfigMTime = mtime
-    config = Paths.loadConfig()
-    log("config loaded: enabled=\(config.enabled) source=\(config.source.rawValue) points=\(config.points.count)")
 }
 
 func showFailure(_ reason: String) {
@@ -161,6 +179,9 @@ func blockControl(_ reason: String) {
 }
 
 func tick() {
+    let spike = pendingSpike
+    pendingSpike = nil
+    guard !cancelled else { return }
     let dark = darkWake()
     if wasDark && !dark && !recovery.sleeping {
         recovery.settle(now: ProcessInfo.processInfo.systemUptime)
@@ -174,7 +195,8 @@ func tick() {
         showFailure("Waiting for system control")
         return
     }
-    reloadConfigIfChanged()
+    settings.reload(log: log)
+    let config = settings.value
     // A rejected write must not trigger a new unlock every two seconds.
     if verification.blocked {
         guard !config.enabled && config.valid && hw.automatic else {
@@ -184,15 +206,18 @@ func tick() {
         verification = ControlVerification()
     }
     if !config.enabled { recovery = ControlRecovery() }
-    let snapshot = hw.sensorSnapshot()
+    let snapshot = spike ?? hw.sensorSnapshot()
     let fans = hw.fans()
     if config.enabled, let issue = HardwareIssue.check(fans: fans, snapshot: snapshot,
                                                       controls: hw.canControl, source: config.source) {
         if controller.active { blockControl(AppLanguage.english.text(issue.rawValue)) }
-        else { showFailure(AppLanguage.english.text(issue.rawValue)) }
+        else {
+            controller.reset(clearSmoothing: true)
+            showFailure(AppLanguage.english.text(issue.rawValue))
+        }
         return
     }
-    let critical = (snapshot.hottest ?? 0) >= config.criticalTemp
+    let critical = FanController.isCritical(snapshot: snapshot, config: config)
     if config.enabled && recovery.waiting(now: ProcessInfo.processInfo.systemUptime, critical: critical) {
         publish(DaemonStatus(updated: Date(), temp: snapshot.temperature(config.source), smoothedTemp: nil,
                              percent: nil, targets: [], mode: "auto", message: "Waiting for system control"), clientActive: true)
@@ -235,12 +260,40 @@ func tick() {
         case .waiting:
             break
         }
+        var stale = false
+        var lastHeartbeat = wasActive ? ProcessInfo.processInfo.systemUptime : -TimeInterval.infinity
+        func shouldContinue() -> Bool {
+            guard !cancelled, !stale, AppSession.isActive() else { return false }
+            if !critical {
+                let latest = hw.sensorSnapshot()
+                if FanController.isCritical(snapshot: latest, config: config) {
+                    pendingSpike = latest
+                    stale = true
+                    return false
+                }
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastHeartbeat >= interval {
+                var heartbeat = status
+                heartbeat.mode = "verifying"
+                publish(heartbeat, clientActive: true)
+                lastHeartbeat = now
+            }
+            stale = ServiceConfig.modificationDate() != settings.modified
+            return !cancelled && !stale
+        }
         do {
             for (fan, rpm) in zip(fans, targets) {
-                try hw.setManual(fan: fan.id, rpm: rpm)
+                try hw.setManual(fan: fan.id, rpm: rpm, shouldContinue: shouldContinue)
             }
         } catch is CancellationError {
-            suspendControl()
+            if cancelled { return } // The queued sleep or signal handler owns handoff.
+            if stale && AppSession.isActive() {
+                feedback = FanFeedback()
+                controlQueue.async { tick() }
+            } else {
+                suspendControl()
+            }
             return
         } catch {
             blockControl("Write failed: \(error)")
@@ -266,15 +319,27 @@ let willSleep: UInt32 = 0xe0000280
 let poweredOn: UInt32 = 0xe0000300
 powerConnection = IORegisterForSystemPower(nil, &powerPort, { _, _, message, argument in
     switch message {
-    case canSleep, willSleep:
-        if message == willSleep {
+    case canSleep:
+        IOAllowPowerChange(powerConnection, Int(bitPattern: argument))
+    case willSleep:
+        lifecycleLock.withLock { sleeping = true }
+        let token = Int(bitPattern: argument)
+        let handoff = DispatchGroup()
+        controlQueue.async(group: handoff) {
+            pendingSpike = nil
             recovery.sleep()
             suspendControl("system sleep")
         }
-        IOAllowPowerChange(powerConnection, Int(bitPattern: argument))
+        DispatchQueue.global().async {
+            _ = handoff.wait(timeout: .now() + 5)
+            IOAllowPowerChange(powerConnection, token)
+        }
     case poweredOn:
-        log("system wake — waiting for hardware")
-        recovery.settle(now: ProcessInfo.processInfo.systemUptime)
+        controlQueue.async {
+            log("system wake — waiting for hardware")
+            recovery.settle(now: ProcessInfo.processInfo.systemUptime)
+            lifecycleLock.withLock { sleeping = false }
+        }
     default: break
     }
 }, &powerNotifier)
@@ -283,7 +348,7 @@ if powerConnection != 0, let powerPort {
 } else {
     log("Power notifications unavailable")
 }
-let timer = DispatchSource.makeTimerSource(queue: .main)
+let timer = DispatchSource.makeTimerSource(queue: controlQueue)
 timer.schedule(deadline: .now(), repeating: interval)
 timer.setEventHandler(handler: tick)
 timer.resume()

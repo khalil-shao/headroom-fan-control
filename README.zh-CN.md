@@ -17,7 +17,7 @@ Headroom 是一款开源的 Apple Silicon Mac 菜单栏风扇调速工具。
 
 ## 适用机型与验证范围
 
-**实验版本，适用于 Apple Silicon 和 macOS 14 及以上版本。** Headroom 2.3 按硬件能力判断能否安装服务。带风扇的 Apple Silicon Mac 都可以尝试只读检测。无法调速时，可打开应用查看可用的温度与转速读数。
+**实验版本，适用于 Apple Silicon 和 macOS 14 及以上版本。** Headroom 按硬件能力判断能否安装服务。带风扇的 Apple Silicon Mac 都可以尝试只读检测。无法调速时，可打开应用查看可用的温度与转速读数。
 
 | 机型 | 风扇调速 | 交还 macOS |
 | --- | --- | --- |
@@ -65,7 +65,7 @@ Headroom 使用 Swift 和 AppKit 开发。安装带 Swift 和 macOS SDK 的 Xcod
 
 1. 在适配机型上运行 `./build/fancurved sensors` 只读检查传感器。确认各风扇均有合理的最低、最高转速。退出其他风扇调速应用。
 2. **首次安装服务**时，先查看[安装脚本](install-service.sh)，再运行 `sudo ./install-service.sh`。后台通过管理员权限写入风扇控制器，初始模式为「系统自动」。遇到已有的 FanCurve 服务或配置时，脚本会停止。
-3. Headroom 2.3 需要配套的后台服务来验证调速和系统接管。从 FanCurve 或旧版 Headroom 服务升级时，请先查看[服务更换说明](docs/Service.md)。
+3. Headroom 需要配套的后台服务来验证调速和系统接管。从 FanCurve 或旧版 Headroom 服务升级时，请先查看[服务更换说明](docs/Service.md)。
 4. 打开 `build/Headroom.app`，点「风扇状态」核对服务与各风扇。首次安装已预选「均衡」曲线和「智能」温度来源。预览后点「应用曲线」开始调速。
 
 首次按曲线调速时，服务会核对每只风扇的控制模式、目标转速和实际转速。温度允许时，系统会短暂接管一次以验证交还流程。调速验证失败后，服务会尝试交还系统，暂停手动调速。请先查看「风扇状态」，再选「系统自动」重置故障后重试。[验证细节](docs/Service.md)

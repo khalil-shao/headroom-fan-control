@@ -205,13 +205,15 @@ final class Graph: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard dragging else { return }
-        if !moved { willEdit(); moved = true }
+        guard dragging, let primary else { return }
         let p = convert(event.locationInWindow, from: nil)
         let rpm = ((p.y-area.minY) * ceilingRPM / area.height / rpmStep).rounded() * rpmStep
-        guard let primary else { return }
         let percent = rpm < primary.min / 2 ? nil : primary.percent(at: rpm)
-        curve.move(selected, to: degrees(p), percent: percent)
+        var draft = curve
+        draft.move(selected, to: degrees(p), percent: percent)
+        guard draft != curve else { return }
+        if !moved { willEdit(); moved = true }
+        curve = draft
         changed()
         needsDisplay = true
     }

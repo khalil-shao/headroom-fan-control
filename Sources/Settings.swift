@@ -21,7 +21,13 @@ enum PowerKind: String {
 struct PowerRules {
     var previous: PowerKind?
     var pending: PowerKind?
-    var lastRead = Date.distantPast
+    private var lastRead = -TimeInterval.infinity
+
+    mutating func shouldRead(uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard uptime - lastRead > 4 else { return false }
+        lastRead = uptime
+        return true
+    }
 
     // Only a change of power source triggers a rule. A manual choice wins until the next transition.
     mutating func changed(to source: PowerKind?, ready: Bool) -> PowerKind? {

@@ -91,7 +91,7 @@ struct ReadingWindow {
 // Keep samples in chronological order and use indexed time ranges.
 final class ReadingStore {
     private var db: OpaquePointer?
-    private var lastPrune = 0.0
+    private var lastPrune = -TimeInterval.infinity
     private var cachedRows: [Reading] = []
     private var cachedStart = Double.infinity
     static let week = 7.0 * 86400
@@ -101,6 +101,7 @@ final class ReadingStore {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         } catch { return nil }
         guard sqlite3_open(file.path, &db) == SQLITE_OK else { return nil }
+        sqlite3_busy_timeout(db, 1000)
         let sql = """
             CREATE TABLE IF NOT EXISTS samples (
                 t REAL PRIMARY KEY, avg REAL, hot REAL, speeds TEXT, targets TEXT,
@@ -132,7 +133,7 @@ final class ReadingStore {
     deinit { sqlite3_close(db) }
 
     @discardableResult
-    func append(_ row: Reading) -> Bool {
+    func append(_ row: Reading, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         var query: OpaquePointer?
         let sql = "INSERT OR REPLACE INTO samples VALUES (?,?,?,?,?,?,?,?)"
         guard sqlite3_prepare_v2(db,sql,-1,&query,nil) == SQLITE_OK else { return false }
@@ -159,10 +160,10 @@ final class ReadingStore {
                 cachedRows.append(row)
             }
         }
-        if row.time - lastPrune > 3600 {
+        if uptime - lastPrune > 3600 {
             let prune = "DELETE FROM samples WHERE t < \(row.time - Self.week)"
             guard sqlite3_exec(db,prune,nil,nil,nil) == SQLITE_OK else { return false }
-            lastPrune = row.time
+            lastPrune = uptime
             cachedRows.removeAll { $0.time < row.time - Self.week }
         }
         return true
@@ -210,7 +211,7 @@ final class HistoryPlot: NSView {
         didSet { prepareSeries() }
     }
     private var rpmScale = 6000.0
-    private var series: [(NSBezierPath, NSColor)] = []
+    private(set) var series: [(NSBezierPath, NSColor)] = []
     var gapLimit: Double = 35
     var range: Double = 900
     var end = Date().timeIntervalSince1970
@@ -221,6 +222,12 @@ final class HistoryPlot: NSView {
     private var area: NSRect { NSRect(x:42,y:30,width:bounds.width-94,height:bounds.height-54) }
     private var start: Double { max(end-range, min(rows.first?.time ?? end, end-60)) }
     private func x(_ time: Double) -> Double { area.minX + (time-start) / (end-start) * area.width }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let previous = bounds.size
+        super.setFrameSize(newSize)
+        if bounds.size != previous { prepareSeries() }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -236,6 +243,7 @@ final class HistoryPlot: NSView {
     }
     override func mouseMoved(with event: NSEvent) {
         pointer = convert(event.locationInWindow, from:nil)
+        updateHover()
         needsDisplay = true
     }
     private func nearest(to position: CGFloat) -> Reading? {
@@ -276,6 +284,8 @@ final class HistoryPlot: NSView {
         prepareLine(\.hotspot,120,.systemOrange)
         rpmScale = max(6000, ceil((rows.map(\.rpm).max() ?? 0) / 1000) * 1000)
         prepareLine(\.rpm, rpmScale, accent)
+        if pointer != nil { updateHover() }
+        needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -312,22 +322,26 @@ final class HistoryPlot: NSView {
             let px = x(row.time)
             NSColor.labelColor.withAlphaComponent(0.5).setStroke()
             NSBezierPath.strokeLine(from:NSPoint(x:px,y:area.minY),to:NSPoint(x:px,y:area.maxY))
-            clock.dateFormat = "M/d HH:mm:ss"
-            let stamp = clock.string(from:Date(timeIntervalSince1970:row.time))
-            func speeds(_ values: [Double]) -> String {
-                values.map { String(format: "%.0f", $0) }.joined(separator: " / ")
-            }
-            let profile = Library.historyLabel(row.profile)
-            if let stats = row.stats {
-                let temperatures = tr("CPU 均值 %.1f°（%.1f–%.1f°）   热点均值 %.1f°（%.1f–%.1f°）",
-                                      row.average, stats.cpuMin, stats.cpuMax,
-                                      stats.hotspotMean, stats.hotspotMin, row.hotspot)
-                let fans = tr("风扇均速 %@   峰值 %@ RPM", speeds(row.speeds), speeds(stats.fanMax))
-                hover?("\(stamp)   \(temperatures)\n\(fans)   ·   \(profile)")
-            } else {
-                hover?(stamp + "   " + profile + tr("   平均 %.1f°   热点 %.1f°   风扇 %@ RPM",
-                                                    row.average, row.hotspot, speeds(row.speeds)))
-            }
+        }
+    }
+
+    private func updateHover() {
+        guard let pointer, let row = nearest(to: pointer.x) else { hover?(nil); return }
+        clock.dateFormat = "M/d HH:mm:ss"
+        let stamp = clock.string(from:Date(timeIntervalSince1970:row.time))
+        func speeds(_ values: [Double]) -> String {
+            values.map { String(format: "%.0f", $0) }.joined(separator: " / ")
+        }
+        let profile = Library.historyLabel(row.profile)
+        if let stats = row.stats {
+            let temperatures = tr("CPU 均值 %.1f°（%.1f–%.1f°）   热点均值 %.1f°（%.1f–%.1f°）",
+                                  row.average, stats.cpuMin, stats.cpuMax,
+                                  stats.hotspotMean, stats.hotspotMin, row.hotspot)
+            let fans = tr("风扇均速 %@   峰值 %@ RPM", speeds(row.speeds), speeds(stats.fanMax))
+            hover?("\(stamp)   \(temperatures)\n\(fans)   ·   \(profile)")
+        } else {
+            hover?(stamp + "   " + profile + tr("   平均 %.1f°   热点 %.1f°   风扇 %@ RPM",
+                                                row.average, row.hotspot, speeds(row.speeds)))
         }
     }
 }

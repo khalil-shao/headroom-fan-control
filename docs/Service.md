@@ -28,9 +28,9 @@ Before sleep the service requests automatic control and discards previous sample
 
 ## Compatibility · 兼容性
 
-Headroom 2.3 uses the same file locations and launchd label as FanCurve. Use the Headroom 2.3 service, app and curves together. For an upgrade, first select System Auto in the old app and verify that every fan has returned to automatic control. Back up your configuration, quit the old app and remove its service using its own removal instructions. Move the old configuration directory to a backup before running the fresh installer.
+Headroom uses the same file locations and launchd label as FanCurve. Use the Headroom service, app and curves together. For an upgrade, first select System Auto in the old app and verify that every fan has returned to automatic control. Back up your configuration, quit the old app and remove its service using its own removal instructions. Move the old configuration directory to a backup before running the fresh installer.
 
-Headroom 2.3 沿用 FanCurve 的文件位置与服务名。应用、服务和曲线需要配套使用。升级时，在旧应用选择系统自动，核对所有风扇都已交还系统。备份配置后退出旧应用，按原项目说明卸载旧服务，移走旧配置目录后再运行安装脚本。
+Headroom 沿用 FanCurve 的文件位置与服务名。应用、服务和曲线需要配套使用。升级时，在旧应用选择系统自动，核对所有风扇都已交还系统。备份配置后退出旧应用，按原项目说明卸载旧服务，移走旧配置目录后再运行安装脚本。
 
 For each fan, the target is `min + (max − min) × percent / 100`, rounded to the nearest RPM. A point with `"percent": null` requests system control. The first numeric point defines the start temperature. After activation, the controller holds the minimum speed through a 3°C cooldown band. Critical temperature immediately requests every fan’s maximum. Invalid readings or a failed write trigger a handoff to macOS.
 

@@ -77,6 +77,8 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
     var fans: [Fan] = []
     var timer: Timer?
     private let session = AppSession()
+    private var heartbeatActivity: NSObjectProtocol?
+    var installingService = false
     let info = NSTextField(labelWithString: "")
     let profile = NSPopUpButton()
     let source = NSPopUpButton()
@@ -324,7 +326,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         }
         smooth.toolTip = tr("平滑时间越长，转速变化越缓。升温响应比降温快。")
         delay.toolTip = tr("持续超过启动温度多久后开始接管。")
-        critical.toolTip = tr("智能模式下，CPU 或 GPU 的原始热点达到此值时立即全速。")
+        critical.toolTip = tr("所有曲线模式下，CPU 或 GPU 的原始热点达到此值时立即全速。")
         let separator = NSBox()
         separator.boxType = .separator
         put(separator,22,564,604,1)
@@ -446,10 +448,12 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         else if let issue = hardwareIssue { info.stringValue = tr("仅监控 · %@", tr(issue.rawValue)) }
         else if loaded == nil { info.stringValue = tr("仅监控 · 请安装配套服务或检查配置") }
         else if !online { info.stringValue = tr("风扇服务离线，请检查 fancurved") }
-        else if serviceStatus?.verification == nil { info.stringValue = tr("仅监控 · 请更新至配套的 2.3 服务") }
+        else if serviceStatus?.verification == nil { info.stringValue = tr("仅监控 · 请更新至配套服务") }
         else if serviceStatus?.verification?.blocked == true {
             info.stringValue = tr("调速验证失败，请查看风扇状态并切回系统自动")
         }
+        else if serviceStatus?.mode == "releasing" { info.stringValue = tr("正在将风扇交还系统，请稍候") }
+        else if serviceStatus?.clientActive != true { info.stringValue = tr("正在等待风扇服务确认应用会话") }
         else if snapshot?.temperature(graph.curve.source) == nil { info.stringValue = tr(HardwareIssue.source.rawValue) }
         else if serviceStatus?.mode == "error" { info.stringValue = tr("风扇控制异常，请查看「风扇状态」") }
         else if let start = awaitingResponseSince, Date().timeIntervalSince(start) >= 6 {
@@ -551,8 +555,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         }
         updateActions()
         #if !CHECK
-        if Date().timeIntervalSince(powerRules.lastRead) > 4 {
-            powerRules.lastRead = Date()
+        if powerRules.shouldRead() {
             detectPower(PowerKind.read(), online:online)
         }
         if diagnostics.window.isVisible { diagnostics.sync() }
@@ -563,29 +566,33 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         let i = graph.selected
         guard graph.curve.points.indices.contains(i) else { return }
         let point = graph.curve.points[i]
-        let editingPercent = (obj.object as? NSTextField) === percentage
-        let field = editingPercent ? percentage : speed
-        let input = field.stringValue.trimmingCharacters(in: .whitespaces)
-        guard let t = Double(temperature.stringValue), t.isFinite else {
+        let sender = obj.object as? NSTextField
+        func invalid() {
             message(tr("请输入有效的温度和转速"))
             sync()
-            return
         }
+        var t = point.temp
         var percent = point.percent
         var adjusted = false
-        if editingPercent && input == tr("自动") {
-            percent = nil
-        } else if let value = Double(input), value.isFinite, value >= 0 {
-            if editingPercent {
+        if sender === temperature {
+            let input = temperature.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let value = Double(input), value.isFinite else { return invalid() }
+            t = value
+        } else if sender === percentage {
+            let input = percentage.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if input == "自动" || input.lowercased() == "auto" {
+                percent = nil
+            } else if let value = Double(input), value.isFinite, value >= 0 {
                 if input != point.percent.map({ String(format: "%.2f", $0) }) { percent = value }
-            } else if value != graph.rpm(point) {
-                percent = graph.primary?.percent(at: value)
+            } else { return invalid() }
+        } else {
+            guard let primary = graph.primary else { return sync() }
+            let input = speed.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let value = Double(input), value.isFinite, value >= 0 else { return invalid() }
+            if value != graph.rpm(point) {
+                percent = primary.percent(at: value)
                 adjusted = graph.rpm(CurvePoint(temp: t, percent: percent)) != value
             }
-        } else {
-            message(tr("请输入有效的温度和转速"))
-            sync()
-            return
         }
         var draft = graph.curve
         draft.move(i, to: t, percent: percent)
@@ -696,6 +703,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
         session.end()
+        if let heartbeatActivity { ProcessInfo.processInfo.endActivity(heartbeatActivity) }
         flushHistory()
     }
 
@@ -717,6 +725,9 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         statusItem.button?.action = #selector(clickStatus)
         statusItem.button?.sendAction(on:[.leftMouseUp,.rightMouseUp])
         #if !CHECK
+        heartbeatActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+            reason: "Maintain fan control session heartbeat")
         if let url = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask).first {
             readings = ReadingStore(file:url.appendingPathComponent("Breeze/history.sqlite"))
         }
@@ -736,6 +747,33 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
 }
 
 let app = NSApplication.shared
+#if !CHECK
+func acquireInstanceLock() -> (descriptor: Int32, busy: Bool) {
+    func lock(_ file: URL) -> (descriptor: Int32, busy: Bool) {
+        let fd = open(file.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_EXLOCK, 0o600)
+        return (fd, fd < 0 && errno == EWOULDBLOCK)
+    }
+    let manager = FileManager.default
+    if let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+        let directory = support.appendingPathComponent("Breeze")
+        try? manager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let result = lock(directory.appendingPathComponent("instance.lock"))
+        if result.descriptor >= 0 || result.busy { return result }
+    }
+    return lock(manager.temporaryDirectory.appendingPathComponent("local.breeze.fans.lock"))
+}
+
+// Keep the descriptor open for the process lifetime, including concurrent launches.
+let instanceLock = acquireInstanceLock()
+if let identifier = Bundle.main.bundleIdentifier,
+   let existing = NSRunningApplication.runningApplications(withBundleIdentifier: identifier).first(where: {
+       $0.processIdentifier != getpid() && (instanceLock.busy || $0.isFinishedLaunching)
+   }) {
+    existing.activate(options: [.activateAllWindows])
+    exit(0)
+}
+if instanceLock.busy { exit(0) }
+#endif
 let panel = Panel()
 app.setActivationPolicy(.accessory)
 app.delegate = panel

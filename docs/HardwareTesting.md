@@ -4,7 +4,7 @@
 
 ## English
 
-Headroom 2.3 targets fan-equipped Apple Silicon Macs running macOS 14 or later, including Mac mini. **You can contribute with just step 1.** A failed check or a missing sensor is worth reporting too.
+Headroom targets fan-equipped Apple Silicon Macs running macOS 14 or later, including Mac mini. **You can contribute with just step 1.** A failed check or a missing sensor is worth reporting too.
 
 ### 1. Read the sensors
 
@@ -48,7 +48,7 @@ If the service goes offline or any fan stays manual, quit Headroom from the menu
 
 ## 中文
 
-Headroom 2.3 适用于运行 macOS 14 及以上版本、带风扇的 Apple Silicon Mac，包括 Mac mini。**只做第 1 步就能贡献实测结果。** 检测失败、读不到传感器也欢迎反馈。
+Headroom 适用于运行 macOS 14 及以上版本、带风扇的 Apple Silicon Mac，包括 Mac mini。**只做第 1 步就能贡献实测结果。** 检测失败、读不到传感器也欢迎反馈。
 
 ### 1. 只读检测
 

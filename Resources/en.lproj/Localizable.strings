@@ -25,7 +25,6 @@
 "风扇状态" = "Fan Status";
 "风扇服务" = "Fan Service";
 "实时读数" = "Live Readings";
-"复制状态" = "Copy Status";
 "●  离线    请检查后台服务" = "●  Offline    Check the fan service";
 "风扇服务异常" = "Fan service error";
 "风扇读数不可用" = "Fan readings unavailable";
@@ -63,7 +62,7 @@
 "紧急全速温度（°C）" = "Full-speed threshold (°C)";
 "平滑时间越长，转速变化越缓。升温响应比降温快。" = "Longer smoothing times soften speed changes. Fans respond faster to rising temperatures.";
 "持续超过启动温度多久后开始接管。" = "Time above the start threshold before fan control takes over.";
-"智能模式下，CPU 或 GPU 的原始热点达到此值时立即全速。" = "In Smart mode, the fans run at full speed as soon as a CPU or GPU hotspot reaches this temperature.";
+"所有曲线模式下，CPU 或 GPU 的原始热点达到此值时立即全速。" = "In every curve mode, fans run at full speed as soon as a raw CPU or GPU hotspot reaches this temperature.";
 "还原" = "Revert";
 "应用曲线" = "Apply Curve";
 "输入 0 交还系统控制" = "Enter 0 RPM for system control.";
@@ -73,7 +72,6 @@
 "虚线为已应用曲线" = "Dashed line is active";
 "风扇服务离线，请检查 fancurved" = "Fan service offline. Check fancurved.";
 "风扇控制异常，请查看「风扇状态」" = "Fan control error. Open Fan Status for details.";
-"风扇或温度读数不可用" = "Fan or temperature readings unavailable.";
 "风扇服务未响应，请查看「风扇状态」" = "Fan service not responding. Check Fan Status.";
 "正在预览，应用后生效" = "Previewing changes. Apply to use this curve.";
 "配置已在别处更新，请先点「还原」" = "Settings changed elsewhere. Click Revert first.";
@@ -168,7 +166,6 @@
 "调速比例" = "Fan speed percentage";
 "CPU 均值 %.1f°（%.1f–%.1f°）   热点均值 %.1f°（%.1f–%.1f°）" = "CPU avg %.1f° (%.1f–%.1f°)   Hotspot avg %.1f° (%.1f–%.1f°)";
 "风扇均速 %@   峰值 %@ RPM" = "Fan avg %@   Peak %@ RPM";
-"请更新后台服务，旧版退出后仍会调速" = "Update the fan service. Older versions keep controlling fans after quit.";
 "无法读取 Apple SMC" = "Apple SMC unavailable";
 "未检测到可调节的风扇" = "No controllable fans detected";
 "风扇转速或范围无效" = "Invalid speed readings or fan limits";
@@ -177,7 +174,7 @@
 "所选温度来源不可用" = "Selected sensor unavailable";
 "仅监控 · %@" = "Monitoring only · %@";
 "仅监控 · 请安装配套服务或检查配置" = "Monitoring only · Install the service or check the configuration.";
-"仅监控 · 请更新至配套的 2.3 服务" = "Monitoring only · Upgrade to the matching 2.3 service.";
+"仅监控 · 请更新至配套服务" = "Monitoring only · Upgrade to the matching service.";
 "调速验证失败，请查看风扇状态并切回系统自动" = "Check Fan Status and select System Auto to reset verification.";
 "正在验证风扇响应" = "Checking fan response";
 "正在交还系统调速" = "Returning fans to macOS";
@@ -194,3 +191,5 @@
 "安装服务" = "Install Service";
 "风扇服务安装失败" = "Fan service installation failed";
 "风扇服务已安装" = "Fan service installed";
+"正在将风扇交还系统，请稍候" = "Returning fan control to macOS. Please wait.";
+"正在等待风扇服务确认应用会话" = "Waiting for the fan service to confirm the app session.";

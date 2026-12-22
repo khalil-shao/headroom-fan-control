@@ -45,7 +45,7 @@ fi
 # Creating the directory also prevents a concurrent install from entering rollback.
 mkdir "$config"
 rollback() {
-    rm -f "$plist" "$binary" "$config/config.json" "$config/status.json"
+    rm -f "$plist" "$binary" "$config/config.json" "$config/status.json" "$config/Headroom.session"
     rmdir "$config" || true
 }
 trap rollback EXIT
@@ -62,9 +62,12 @@ cat > "$plist" <<PLIST
 </dict></plist>
 PLIST
 plutil -lint "$plist"
-chown "$SUDO_USER" "$config"
 # Complete the launchd transaction before allowing an interrupt to remove its files.
 trap '' HUP INT TERM
 launchctl bootstrap system "$plist"
+if ! chown "$SUDO_USER" "$config"; then
+    launchctl bootout system/"$label"
+    exit 1
+fi
 trap - EXIT
 echo "Fan service installed. System Auto is active."
