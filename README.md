@@ -25,12 +25,19 @@ Want to test your Mac? Follow the [hardware testing guide](docs/HardwareTesting.
 
 **Download [Headroom-2.3.1-macOS-arm64.dmg](https://github.com/khalil-shao/headroom-fan-control/releases/download/v2.3.1/Headroom-2.3.1-macOS-arm64.dmg)**
 
+### Installation and first launch
+
 1. Drag **Headroom** into **Applications**, then open it from there.
+
+   **If macOS says “Headroom” was not opened**, click **Done**. Headroom is ad hoc signed and has no Apple notarization. If you downloaded it from this project's GitHub Releases and trust the build, follow these steps.
+
+   1. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+   2. Find the message about Headroom and click **Open Anyway**.
+   3. Use Touch ID or enter your password if prompted, then click **Open**.
+
 2. On supported Macs, quit other fan controllers and choose **Install Service** to authorize fan control. The service starts in **System Auto**. Choose **Monitoring only** to skip installation. To install later, right-click the menu bar icon and choose **Install Fan Service…**.
 
 Existing services are preserved. See the [replacement guide](docs/Service.md) to upgrade the daemon, including the sleep and wake fixes in 2.3.1.
-
-The app is ad hoc signed and has no Apple notarization. If macOS blocks the app and you trust the download, go to **System Settings → Privacy & Security → Open Anyway**.
 
 ## Build and test
 

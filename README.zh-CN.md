@@ -25,12 +25,19 @@ Headroom 是为 Apple Silicon Mac 开发的菜单栏工具。你可以自己画�
 
 **下载 [Headroom-2.3.1-macOS-arm64.dmg](https://github.com/khalil-shao/headroom-fan-control/releases/download/v2.3.1/Headroom-2.3.1-macOS-arm64.dmg)**
 
+### 安装与首次打开
+
 1. 把 **Headroom** 拖进 **Applications（应用程序）**，然后从「应用程序」打开它。
+
+   **如果看到「未打开“Headroom”」**，请点「完成」。Headroom 使用临时签名，未经 Apple 公证。确认应用来自本项目的 GitHub Releases 且你信任该版本后，按以下步骤打开：
+
+   1. 打开「系统设置」→「隐私与安全性」，向下滚动到「安全性」。
+   2. 找到 Headroom 的拦截提示，点击 **「仍要打开」**。
+   3. 按提示使用触控 ID 或输入密码，再点「打开」。
+
 2. 在支持调速的 Mac 上，先退出其他风扇控制软件，再点「安装服务」并授权。初始模式为「系统自动」。只看温度和转速可选「仅监控」，以后右键点击菜单栏图标，选择「安装风扇服务…」即可补装。
 
 已有后台服务会保留。要升级服务并使用 2.3.1 的睡眠唤醒修复，请按[服务更换说明](docs/Service.md)操作。
-
-应用采用临时签名，未经 Apple 公证。如果 macOS 阻止打开，确认来源可信后，可前往「系统设置 → 隐私与安全性」点「仍要打开」。
 
 ## 构建与测试
 
