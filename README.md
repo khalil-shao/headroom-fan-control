@@ -19,6 +19,8 @@ A menu bar fan controller for Apple Silicon Macs. Draw a temperature-to-speed cu
 
 Single- and three-fan calculations have passed simulation. A clean install on a new Mac still needs testing. To share results, open **Fan Status → Copy Hardware Report**, review the text and paste it into a [hardware report](https://github.com/khalil-shao/headroom-fan-control/issues/new?template=hardware.md).
 
+Want to test your Mac? Follow the [hardware testing guide](docs/HardwareTesting.md). The read-only check needs no administrator access.
+
 ## Download
 
 Download `Headroom-2.3.0-macOS-arm64.zip` from [Releases](https://github.com/khalil-shao/headroom-fan-control/releases/tag/v2.3.0). Extract the archive and open its folder in Terminal. The app and matching service are in `build/`. Follow [First run](#first-run) below. The binaries use ad hoc signatures and have no Apple notarization. macOS may block them. You can also build from source.

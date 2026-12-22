@@ -19,6 +19,8 @@ Headroom 是为 Apple Silicon Mac 开发的菜单栏工具。你可以自己画�
 
 单风扇、三风扇的目标转速计算已通过模拟测试。全新安装流程仍待实机验证。欢迎在「风扇状态 → 复制兼容性报告」中复制结果，检查内容后粘贴到 [GitHub 兼容性反馈](https://github.com/khalil-shao/headroom-fan-control/issues/new?template=hardware.md)。
 
+想帮忙验证自己的 Mac？请看[机型适配实测指南](docs/HardwareTesting.md#中文)。只做只读检测也能贡献结果，普通用户权限即可。
+
 ## 下载
 
 从 [GitHub Releases](https://github.com/khalil-shao/headroom-fan-control/releases/tag/v2.3.0) 下载 `Headroom-2.3.0-macOS-arm64.zip`。解压后在终端进入解压目录，应用和配套服务位于 `build/`，按下方[第一次使用](#第一次使用)的步骤安装。预编译文件采用临时签名，未经 Apple 公证，macOS 可能会阻止运行。也可以自行从源码构建。
