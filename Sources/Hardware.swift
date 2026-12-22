@@ -3,16 +3,16 @@ import Foundation
 
 /// What temperature the curve follows.
 public enum TempSource: String, Codable, CaseIterable, Identifiable {
-    case cpuMax, cpuAvg, gpuMax, hottest, smart
+    case smart, cpuMax, cpuAvg, gpuMax, hottest
 
     public var id: String { rawValue }
     public var label: String {
         switch self {
+        case .smart: return tr("智能")
         case .cpuMax: return tr("CPU 最高")
         case .cpuAvg: return tr("CPU 平均")
         case .gpuMax: return tr("GPU 最高")
         case .hottest: return tr("CPU / GPU 最高")
-        case .smart: return tr("智能")
         }
     }
 }

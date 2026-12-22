@@ -60,7 +60,7 @@ extension FanConfig {
 }
 
 enum Library {
-    static let presetNames = ["smart-quiet", "smart-balanced", "smart-cool", "smart-full"]
+    static let presetNames = ["smart-quiet", "smart-balanced", "smart-cool", "smart-turbo", "smart-full"]
 
     static func load() -> Profiles {
         let data = UserDefaults.standard.data(forKey: "curves")
@@ -89,6 +89,10 @@ enum Library {
             (40, nil), (43, 0), (45, 13.1033), (50, 32.7582), (55, 45.8615), (60, 56.781), (65, 64.4245),
             (70, 73.1601), (75, 82.9876), (80, 92.815), (85, 100)
         ])
+        curves["smart-turbo"] = curve([
+            (39, nil), (41, 0), (43, 24.0), (48, 43.0), (53, 57.0), (58, 68.0), (63, 78.0),
+            (68, 87.0), (73, 95.0), (78, 100)
+        ])
         curves["smart-full"] = curve([(30, 100), (90, 100)])
         return curves
     }
@@ -101,6 +105,7 @@ enum Library {
     static func profileKey(_ name: String) -> String {
         switch name {
         case "smart-full": return "全速"
+        case "smart-turbo": return "极速冷"
         case "smart-cool": return "强冷"
         case "smart-balanced": return "均衡"
         case "smart-quiet": return "安静"

@@ -157,6 +157,7 @@ func runChecks(_ panel: Panel) {
         let defaultsJSON = try Data(contentsOf: URL(fileURLWithPath: "Service/default.json"))
         var actual = try JSONDecoder().decode(FanConfig.self, from: defaultsJSON)
         precondition(!actual.enabled && actual.source == .smart)
+        precondition(panel.graph.curve.source == .smart)
         precondition(actual.valid)
         precondition(actual.points == Library.profiles(saved: [:])["smart-balanced"])
         actual.enabled = true
@@ -168,6 +169,18 @@ func runChecks(_ panel: Panel) {
         let image = panel.page
         image.layoutSubtreeIfNeeded()
         precondition(panel.validSensors && !panel.dirty && panel.loaded == actual)
+        precondition(panel.source.itemTitles.first == "智能" && panel.source.indexOfSelectedItem == 0)
+        panel.source.selectItem(withTitle: "CPU 最高")
+        panel.changeSource()
+        precondition(g.curve.source == .cpuMax)
+        panel.apply()
+        panel.reload()
+        precondition(panel.source.title == "CPU 最高" && g.curve.source == .cpuMax)
+        panel.source.selectItem(at: 0)
+        panel.changeSource()
+        panel.apply()
+        precondition(panel.loaded == actual)
+        print("PASS: Smart first and selected by default, saved temperature source restored")
         precondition(panel.diagnostics.report.contains("Fans: 2"))
         precondition(panel.diagnostics.report.contains("Fan control: untested"))
         panel.serviceStatus?.verification?.failure = "Fan 2 rejected mode or target RPM"
@@ -204,8 +217,8 @@ func runChecks(_ panel: Panel) {
         let custom = [CurvePoint(temp: 45, percent: nil), CurvePoint(temp: 90, percent: 100)]
         let legacy: Profiles = ["smart-quiet": custom, "smart-balanced": custom, "smart-cool": custom, "work": custom]
         let migrated = Library.profiles(saved: legacy)
-        precondition(migrated["work"] == custom && migrated.count == 5)
-        for (title, key, rpm) in [("安静", "smart-quiet", 2700.0), ("均衡", "smart-balanced", 3550.0), ("强冷", "smart-cool", 4150.0)] {
+        precondition(migrated["work"] == custom && migrated.count == 6)
+        for (title, key, rpm) in [("安静", "smart-quiet", 2700.0), ("均衡", "smart-balanced", 3550.0), ("强冷", "smart-cool", 4150.0), ("极速冷", "smart-turbo", 4936.0)] {
             panel.profile.selectItem(withTitle: title)
             panel.changeProfile()
             precondition(g.curve.valid && g.curve.points == migrated[key])
@@ -436,6 +449,7 @@ func runChecks(_ panel: Panel) {
         precondition(panel.diagnostics.window.title == "Fan Status")
         precondition(panel.quickMenu().item(withTitle: "Full Speed") != nil)
         precondition(panel.applyButton.title == "Apply Curve" && panel.source.numberOfItems == TempSource.allCases.count)
+        precondition(panel.source.itemTitles.first == "Smart" && panel.source.indexOfSelectedItem == 0)
         precondition(panel.editState == preview && panel.undoStack.count == undoCount)
         precondition(panel.activeProfileKey == historyKey && panel.activeName == "System Auto")
         precondition(Library.historyLabel("强冷") == "Performance")

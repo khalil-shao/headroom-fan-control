@@ -30,7 +30,7 @@ public struct CurvePoint: Codable, Hashable {
 public struct FanConfig: Codable, Equatable {
     /// false = macOS controls the fans (daemon hands control back).
     public var enabled: Bool = false
-    public var source: TempSource = .cpuMax
+    public var source: TempSource = .smart
     public var points: [CurvePoint] = []
     /// Seconds of exponential smoothing on the temperature, so fans don't spike on short bursts.
     public var smoothing: Double = 6

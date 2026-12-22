@@ -101,6 +101,7 @@
 "无法识别当前风扇配置" = "Unrecognized fan settings.";
 "请检查温度顺序、转速范围及高温端点" = "Check the temperature order, RPM limits and last point.";
 "全速" = "Full Speed";
+"极速冷" = "Turbo Cooling";
 "强冷" = "Performance";
 "均衡" = "Balanced";
 "安静" = "Quiet";
