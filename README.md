@@ -32,7 +32,7 @@ Want to test your Mac? Follow the [hardware testing guide](docs/HardwareTesting.
 
 ## Download
 
-**Download [Headroom-2.3.1-macOS-arm64.dmg](https://github.com/khalil-shao/headroom-fan-control/releases/download/v2.3.1/Headroom-2.3.1-macOS-arm64.dmg)**
+**[Download the latest Headroom DMG](https://github.com/khalil-shao/headroom-fan-control/releases/latest)**
 
 ### Installation and first launch
 

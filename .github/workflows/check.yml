@@ -3,6 +3,7 @@ name: macOS checks
 on:
   push:
     branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
 
 permissions:
@@ -10,6 +11,7 @@ permissions:
 
 jobs:
   build:
+    if: github.event.deleted != true
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -20,7 +22,20 @@ jobs:
         run: |
           bash -n build.sh
           bash -n install-service.sh
+          bash -n Tools/package.sh
           plutil -lint Info.plist Resources/*/*.strings
+      - name: Check release version and notes
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Info.plist version $version"
+            exit 1
+          fi
+          if [[ ! -s "docs/releases/$GITHUB_REF_NAME.md" ]]; then
+            echo "::error::Add release notes in docs/releases/$GITHUB_REF_NAME.md"
+            exit 1
+          fi
       - name: Test with simulated sensors
         run: ./build.sh check
       - name: Build app and service
@@ -31,3 +46,65 @@ jobs:
           codesign --verify --strict build/fancurved
           cmp LICENSE build/Headroom.app/Contents/Resources/LICENSE
           cmp FanCurve-LICENSE.txt build/Headroom.app/Contents/Resources/FanCurve-LICENSE.txt
+      - name: Package and verify the DMG
+        if: github.ref_type == 'tag'
+        run: |
+          ./Tools/package.sh
+          cp "docs/releases/$GITHUB_REF_NAME.md" build/notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_type == 'tag'
+        with:
+          name: headroom-release
+          path: |
+            build/*.dmg
+            build/*.dmg.sha256
+            build/notes.md
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: headroom-release
+      - name: Publish the verified DMG and bilingual release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          image="Headroom-$version-macOS-arm64.dmg"
+          sha256sum --check "$image.sha256"
+          digest=$(cut -d ' ' -f1 "$image.sha256")
+          printf '\n[Download / 下载 %s](%s/%s/releases/download/%s/%s)\n\nSHA-256 `%s`\n' \
+            "$image" "$GITHUB_SERVER_URL" "$GH_REPO" "$tag" "$image" "$digest" >> notes.md
+
+          # Only resume a draft created for this commit.
+          draft="Headroom $version (draft $GITHUB_SHA)"
+          if release=$(gh release view "$tag" --json isDraft,name); then
+            if [[ $(jq -r .isDraft <<< "$release") == false ]]; then
+              echo "$tag is already published"
+              exit 0
+            fi
+            if [[ $(jq -r .name <<< "$release") != "$draft" ]]; then
+              echo "::error::A different draft already exists for $tag"
+              exit 1
+            fi
+          else
+            gh release create "$tag" --verify-tag --draft --title "$draft" --notes-file notes.md
+          fi
+          gh release upload "$tag" "$image" "$image.sha256" --clobber
+          if [[ $(gh api "repos/$GH_REPO/commits/$tag" --jq .sha) != "$GITHUB_SHA" ]]; then
+            echo "::error::The release tag no longer points to the tested commit"
+            exit 1
+          fi
+          gh release edit "$tag" --verify-tag --title "Headroom $version" --notes-file notes.md --draft=false

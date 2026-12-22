@@ -32,7 +32,7 @@ Headroom 是一款开源的 Apple Silicon Mac 菜单栏风扇调速工具。
 
 ## 下载
 
-**下载 [Headroom-2.3.1-macOS-arm64.dmg](https://github.com/khalil-shao/headroom-fan-control/releases/download/v2.3.1/Headroom-2.3.1-macOS-arm64.dmg)**
+**[下载最新版 Headroom DMG](https://github.com/khalil-shao/headroom-fan-control/releases/latest)**
 
 ### 安装与首次打开
 
