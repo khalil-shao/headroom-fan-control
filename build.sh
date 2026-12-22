@@ -18,6 +18,11 @@ iconutil -c icns build/Headroom.iconset -o "$app/Contents/Resources/Headroom.icn
 cp LICENSE FanCurve-LICENSE.txt "$app/Contents/Resources/"
 cp -R Resources/*.lproj "$app/Contents/Resources/"
 cp Info.plist "$app/Contents/"
-codesign --force --sign - "$app" build/fancurved
+codesign --force --sign - build/fancurved
+mkdir -p "$app/Contents/Helpers"
+install -m 755 build/fancurved "$app/Contents/Helpers/"
+install -m 755 install-service.sh "$app/Contents/Resources/"
+install -m 644 Service/default.json "$app/Contents/Resources/"
+codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 codesign --verify --strict build/fancurved

@@ -23,13 +23,14 @@ Want to test your Mac? Follow the [hardware testing guide](docs/HardwareTesting.
 
 ## Download
 
-**Download [Headroom-2.3.0-macOS-arm64.dmg](https://github.com/khalil-shao/headroom-fan-control/releases/download/v2.3.0/Headroom-2.3.0-macOS-arm64.dmg)**
+**Download [Headroom-2.3.1-macOS-arm64.dmg](https://github.com/khalil-shao/headroom-fan-control/releases/download/v2.3.1/Headroom-2.3.1-macOS-arm64.dmg)**
 
-1. Open the DMG and drag **Headroom** into **Applications**. For monitoring only, open Headroom from Applications.
-2. For fan control on a fresh installation, quit other fan controllers, double-click **Headroom Fan Service.pkg** in the DMG and authorize installation. The service checks your hardware and starts in **System Auto**. If you already have a FanCurve or Headroom service, follow the [replacement guide](docs/Service.md) first.
-3. Open Headroom from Applications and check **Fan Status**.
+1. Drag **Headroom** into **Applications**, then open it from there.
+2. On supported Macs, quit other fan controllers and choose **Install Service** to authorize fan control. The service starts in **System Auto**. Choose **Monitoring only** to skip installation. To install later, right-click the menu bar icon and choose **Install Fan Service…**.
 
-The app uses an ad hoc signature. The service installer is unsigned. Neither is notarized. If macOS blocks a file you trust, go to **System Settings → Privacy & Security → Open Anyway** after trying to open it.
+Existing services are preserved. See the [replacement guide](docs/Service.md) to upgrade the daemon, including the sleep and wake fixes in 2.3.1.
+
+The app is ad hoc signed and has no Apple notarization. If macOS blocks the app and you trust the download, go to **System Settings → Privacy & Security → Open Anyway**.
 
 ## Build and test
 

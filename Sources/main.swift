@@ -728,6 +728,9 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         showEditor()
         reveal()
         scheduleRefresh()
+        if canInstallService && validSensors && !preferences.bool(forKey: "monitorOnly") {
+            offerServiceInstallation()
+        }
         #endif
     }
 }

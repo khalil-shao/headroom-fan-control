@@ -242,6 +242,9 @@ extension Panel {
         menu.addItem(.separator())
         entry(tr("运行记录"),#selector(openHistory),"chart.xyaxis.line")
         entry(tr("风扇状态…"),#selector(openDiagnostics),"gauge.with.dots.needle.67percent")
+        if canInstallService {
+            entry(tr("安装风扇服务…"), #selector(offerServiceInstallation), "fan.fill")
+        }
         let display = entry(tr("菜单栏显示"),nil)
         display.isEnabled = true
         let options = NSMenu()

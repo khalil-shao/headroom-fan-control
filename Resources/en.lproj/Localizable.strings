@@ -187,3 +187,9 @@
 "验证中" = "Checking";
 "已通过" = "Passed";
 "失败" = "Failed";
+"安装风扇服务…" = "Install Fan Service…";
+"安装风扇服务？" = "Install the fan service?";
+"调速需要管理员授权。请先退出其他风扇控制软件。安装后默认由系统自动调速。只看温度和转速可选「仅监控」，以后可右键点击菜单栏图标安装。" = "Fan control requires administrator approval. Quit other fan controllers first. The service starts in System Auto. Choose Monitoring only to view temperatures and speeds. You can install later by right-clicking the menu bar icon.";
+"安装服务" = "Install Service";
+"风扇服务安装失败" = "Fan service installation failed";
+"风扇服务已安装" = "Fan service installed";

@@ -6,7 +6,13 @@ label=local.fancurve.daemon
 plist="/Library/LaunchDaemons/$label.plist"
 binary=/Library/PrivilegedHelperTools/fancurved
 config="/Library/Application Support/FanCurve"
-if [[ $EUID -ne 0 || -z "${SUDO_USER:-}" || ! -x build/fancurved ]]; then
+helper=build/fancurved
+defaults=Service/default.json
+if [[ "${1:-}" == --bundled ]]; then
+    helper=../Helpers/fancurved
+    defaults=default.json
+fi
+if [[ $EUID -ne 0 || -z "${SUDO_USER:-}" || ! -x "$helper" ]]; then
     echo "Run ./build.sh first, then sudo ./install-service.sh" >&2
     exit 1
 fi
@@ -29,8 +35,8 @@ if (( $(/usr/bin/sw_vers -productVersion | cut -d. -f1) < 14 )); then
     exit 1
 fi
 
-codesign --verify --strict build/fancurved
-build/fancurved preflight
+codesign --verify --strict "$helper"
+"$helper" preflight
 umask 022
 if [[ ! -d /Library/PrivilegedHelperTools ]]; then
     install -d -m 755 -o root -g wheel /Library/PrivilegedHelperTools
@@ -44,8 +50,8 @@ rollback() {
 }
 trap rollback EXIT
 trap 'exit 1' HUP INT TERM
-install -m 755 -o root -g wheel build/fancurved "$binary"
-install -m 644 -o "$SUDO_USER" -g wheel Service/default.json "$config/config.json"
+install -m 755 -o root -g wheel "$helper" "$binary"
+install -m 644 -o "$SUDO_USER" -g wheel "$defaults" "$config/config.json"
 cat > "$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
