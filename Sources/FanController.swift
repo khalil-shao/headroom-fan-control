@@ -64,12 +64,30 @@ enum SmartTempPolicy {
     static func demand(curve: FanConfig, base: Double?, hotspot: Double) -> Double? {
         let peak = curve.percent(at: hotspot)
         guard let base, hotspot < highTempFloor else { return peak }
-        let weight = blendWeight(base: base, hotspot: hotspot)
-        // A cold average can cross the start threshold as the hotspot gains weight.
-        guard let low = curve.percent(at: base) else {
-            return curve.percent(at: base + weight * (hotspot - base))
+        guard let peak, let start = curve.points.first(where: { $0.percent != nil }) else { return nil }
+        func blended(_ temperature: Double, _ low: Double) -> Double {
+            low + blendWeight(base: temperature, hotspot: hotspot) * max(0, peak - low)
         }
-        return low + weight * max(0, (peak ?? low) - low)
+        if base < start.temp, curve.points.first?.percent == nil {
+            // As the gap shrinks, effective temperature has its minimum at
+            // gap = fullBlendGap / 2. Use the minimum between here and start
+            // so warming cannot turn the fans down or back off.
+            let minimum = min(start.temp, max(base, hotspot - fullBlendGap / 2))
+            guard let temperature = effectiveTemp(base: minimum, hotspot: hotspot),
+                  let effective = curve.percent(at: temperature) else { return nil }
+            let ceiling = blended(start.temp, start.percent ?? 0)
+            // Even a convex ramp must reach the same value on both sides.
+            let boundary = effectiveTemp(base: start.temp, hotspot: hotspot) ?? start.temp
+            guard let limit = curve.percent(at: boundary), limit > 0 else { return 0 }
+            return min(ceiling, effective * max(1, ceiling / limit))
+        }
+        // Each linear segment has a convex blend between the weight limits.
+        // Keep its running maximum at curve knots and the current average.
+        var demand = blended(base, curve.percent(at: base) ?? 0)
+        for point in curve.points where point.temp < base {
+            if let low = point.percent { demand = max(demand, blended(point.temp, low)) }
+        }
+        return demand
     }
     #endif
 }
@@ -100,7 +118,7 @@ public struct FanController {
     var smoothedPrimary: Double?
     var smoothedHotspot: Double?
     public internal(set) var active = false
-    private var wantedSince: Date?
+    private var wantedSince: TimeInterval?
     private var lastSource: TempSource?
 
     public init(interval: Double = 2.0, hysteresis: Double = 3.0) {
@@ -108,9 +126,18 @@ public struct FanController {
         self.hysteresis = hysteresis
     }
 
-    public mutating func reset() {
+    public mutating func reset(clearSmoothing: Bool = false) {
+        if clearSmoothing {
+            smoothedPrimary = nil
+            smoothedHotspot = nil
+        }
         active = false
         wantedSince = nil
+    }
+
+    static func isCritical(snapshot: SensorSnapshot, config: FanConfig) -> Bool {
+        guard let raw = snapshot.hottest ?? snapshot.temperature(config.source) else { return false }
+        return raw >= config.criticalTemp
     }
 
     private func smooth(previous: Double?, raw: Double, smoothing: Double) -> Double {
@@ -124,7 +151,8 @@ public struct FanController {
         config: FanConfig,
         snapshot: SensorSnapshot,
         fans: [Fan],
-        now: Date = Date()
+        now: Date = Date(),
+        uptime: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Decision {
         let rawDisplay = snapshot.temperature(config.source)
         if lastSource != config.source || !config.enabled || rawDisplay == nil {
@@ -146,9 +174,7 @@ public struct FanController {
         }
 
         guard config.valid, fans.validFans else {
-            reset()
-            smoothedPrimary = nil
-            smoothedHotspot = nil
+            reset(clearSmoothing: true)
             return Decision(action: .handBack(reason: "invalid settings or fan readings"),
                 status: DaemonStatus(updated: now, temp: rawDisplay, smoothedTemp: nil,
                     percent: nil, targets: [], mode: "error", message: "Invalid curve or fan readings"))
@@ -165,7 +191,6 @@ public struct FanController {
             )
         }
 
-        let rawCritical: Double
         let smoothedDisplay: Double
         let rawTarget: Double?
         let hystTarget: Double?
@@ -182,7 +207,6 @@ public struct FanController {
 
             smoothedDisplay = SmartTempPolicy.effectiveTemp(base: smoothedPrimary, hotspot: sHotspot) ?? sHotspot
 
-            rawCritical = rawHotspot
             rawTarget = SmartTempPolicy.demand(curve: config, base: smoothedPrimary, hotspot: sHotspot)
             hystTarget = SmartTempPolicy.demand(
                 curve: config,
@@ -190,7 +214,6 @@ public struct FanController {
                 hotspot: sHotspot + hysteresis
             )
         } else {
-            rawCritical = rawDisplay
             smoothedDisplay = smooth(previous: smoothedPrimary, raw: rawDisplay, smoothing: config.smoothing)
             smoothedPrimary = smoothedDisplay
             smoothedHotspot = nil
@@ -198,7 +221,8 @@ public struct FanController {
             hystTarget = config.percent(at: smoothedDisplay + hysteresis)
         }
 
-        if rawCritical >= config.criticalTemp {
+        if Self.isCritical(snapshot: snapshot, config: config) {
+            let rawCritical = snapshot.hottest ?? rawDisplay
             let wasActive = active
             let targets = fans.map(\.max)
             active = true
@@ -230,9 +254,9 @@ public struct FanController {
         let targets = fans.map { $0.rpm(at: percent) }
         var spinUpLog: String?
         if !active {
-            let since = wantedSince ?? now
+            let since = wantedSince ?? uptime
             wantedSince = since
-            let waited = now.timeIntervalSince(since)
+            let waited = uptime - since
             if waited < config.spinUpDelay {
                 let remaining = config.spinUpDelay - waited
                 return Decision(

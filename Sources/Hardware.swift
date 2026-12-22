@@ -122,9 +122,10 @@ public final class Hardware {
     private func modeKey(_ i: Int) -> String { modeKeys[i] }
 
     #if SERVICE
-    private func writeRetrying(_ key: String, _ value: Double, attempts: Int, delay: useconds_t = 100_000) throws {
+    private func writeRetrying(_ key: String, _ value: Double, attempts: Int, delay: useconds_t = 100_000,
+                               shouldContinue: () -> Bool = { true }) throws {
         for n in 1...attempts {
-            if value > 0 && !AppSession.isActive() { throw CancellationError() }
+            if !shouldContinue() { throw CancellationError() }
             do { try smc.write(key, value: value); return } catch { if n == attempts { throw error }; usleep(delay) }
         }
     }
@@ -159,44 +160,51 @@ public final class Hardware {
     #if SERVICE
     // MARK: control (root only)
 
+    // A new target can interrupt acquisition. Preserve the remaining Ftst
+    // settling time across the immediate retry on the serial control queue.
+    private var ftstReadyAt: TimeInterval = 0
+
     // Mode writes are asynchronous. Require three consistent samples after the write.
-    private func waitForMode(_ matches: () -> Bool) -> Bool {
+    private func waitForMode(shouldContinue: () -> Bool = { true }, _ matches: () -> Bool) -> Bool {
         var consecutive = 0
         for _ in 0..<30 {
             usleep(50_000)
+            guard shouldContinue() else { return false }
             consecutive = matches() ? consecutive + 1 : 0
             if consecutive == 3 { return true }
         }
         return false
     }
 
-    public func setManual(fan i: Int, rpm: Double) throws {
+    public func setManual(fan i: Int, rpm: Double, shouldContinue: () -> Bool) throws {
         guard modeKeys.indices.contains(i), let minRPM = smc.readDouble("F\(i)Mn"),
               let maxRPM = smc.readDouble("F\(i)Mx"), rpm >= minRPM, rpm <= maxRPM,
               validSwitch(modeKey(i)) else { throw SMCError.badType("F\(i)Tg", "invalid fan limits or mode") }
-        guard AppSession.isActive() else { throw CancellationError() }
+        guard shouldContinue() else { throw CancellationError() }
         // A successful mode write alone does not prove thermalmonitord has yielded.
         let acquiring = hasFtst && smc.readDouble("Ftst") != 1
         if acquiring {
-            try writeRetrying("Ftst", 1, attempts: 100, delay: 50_000)
-            for _ in 0..<12 {
-                usleep(250_000)
-                guard AppSession.isActive() else { throw CancellationError() }
-            }
+            try writeRetrying("Ftst", 1, attempts: 100, delay: 50_000, shouldContinue: shouldContinue)
+            ftstReadyAt = ProcessInfo.processInfo.systemUptime + 3
         }
-        if acquiring && smc.readDouble("Ftst") != 1 {
+        while ProcessInfo.processInfo.systemUptime < ftstReadyAt {
+            usleep(250_000)
+            guard shouldContinue() else { throw CancellationError() }
+        }
+        if hasFtst && smc.readDouble("Ftst") != 1 {
             throw SMCError.unconfirmed("Ftst")
         }
         if smc.readDouble(modeKey(i)) != 1 {
-            try writeRetrying(modeKey(i), 1, attempts: hasFtst ? 100 : 1)
-            guard waitForMode({ smc.readDouble(modeKey(i)) == 1 }) else {
+            try writeRetrying(modeKey(i), 1, attempts: hasFtst ? 100 : 1, shouldContinue: shouldContinue)
+            guard waitForMode(shouldContinue: shouldContinue, { smc.readDouble(modeKey(i)) == 1 }) else {
+                guard shouldContinue() else { throw CancellationError() }
                 throw SMCError.unconfirmed(modeKey(i))
             }
         } else if !acquiring, smc.readDouble("F\(i)Tg") == rpm,
                   let actual = smc.readDouble("F\(i)Ac"), Fan.tracking(actual: actual, target: rpm) {
             return
         }
-        try writeRetrying("F\(i)Tg", rpm, attempts: 10, delay: 50_000)
+        try writeRetrying("F\(i)Tg", rpm, attempts: 10, delay: 50_000, shouldContinue: shouldContinue)
     }
 
     public func setAuto(fan i: Int) throws {
@@ -211,6 +219,7 @@ public final class Hardware {
     /// Hands every fan back to macOS. On M1–M4 clearing Ftst returns control to thermalmonitord.
     @discardableResult
     public func setAllAuto() -> Bool {
+        ftstReadyAt = 0
         if hasFtst, (smc.readDouble("Ftst") ?? 0) != 0 { try? writeRetrying("Ftst", 0, attempts: 10, delay: 50_000) }
         for i in 0..<fanCount { try? setAuto(fan: i) }
         return waitForMode { automatic }

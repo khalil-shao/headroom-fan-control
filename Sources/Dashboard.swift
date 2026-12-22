@@ -159,8 +159,6 @@ extension Panel {
             historyProfile.selectItem(at:index+1)
         } else { historyProfile.selectItem(at:0) }
         let rows = historyFilter.map { key in samples.filter { $0.profile == key } } ?? samples
-        historyPlot.rows = rows
-        historyPlot.needsDisplay = true
         pauseButton.title = recording ? tr("暂停记录") : tr("继续记录")
         exportButton.isEnabled = !rows.isEmpty
         if readings == nil || !storageOK {
@@ -171,6 +169,7 @@ extension Panel {
             summary = String(format:tr("最高热点 %.1f °C     平均转速 %.0f RPM     %d 次采样"),peak,mean,sampleCount)
         } else { summary = recording ? tr("等待首次采样") : tr("记录已暂停") }
         detail.stringValue = summary
+        historyPlot.rows = rows
     }
 
     @objc func exportCSV() {

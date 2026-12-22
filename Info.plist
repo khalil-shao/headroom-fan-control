@@ -11,5 +11,6 @@
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>CFBundleIconFile</key><string>Headroom</string>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
+  <key>NSAppSleepDisabled</key><true/>
   <key>LSUIElement</key><true/>
 </dict></plist>

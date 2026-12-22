@@ -91,11 +91,11 @@ final class AppSession {
     static let file = Paths.dir.appendingPathComponent("Headroom.session")
     static let timeout: TimeInterval = 15
     private var descriptor: Int32 = -1
-    private var renewed = Date.distantPast
+    private var renewed = -TimeInterval.infinity
 
     #if !SERVICE
-    func renew(at file: URL = AppSession.file) {
-        if descriptor >= 0 && abs(renewed.timeIntervalSinceNow) < 4 { return }
+    func renew(at file: URL = AppSession.file, uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if descriptor >= 0 && uptime - renewed < 4 { return }
         if descriptor < 0 {
             descriptor = open(file.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_EXLOCK, 0o600)
             guard descriptor >= 0 else { return }
@@ -106,7 +106,7 @@ final class AppSession {
             end()
             return
         }
-        renewed = Date()
+        renewed = uptime
     }
 
     func end() {
@@ -137,13 +137,6 @@ public enum Paths {
     public static let config = dir.appendingPathComponent("config.json")
     public static let status = dir.appendingPathComponent("status.json")
 
-    #if SERVICE
-    public static func loadConfig() -> FanConfig {
-        guard let d = try? Data(contentsOf: config), let c = try? JSONDecoder().decode(FanConfig.self, from: d) else { return FanConfig() }
-        return c
-    }
-
-    #endif
     public static func loadStatus() -> DaemonStatus? {
         guard let d = try? Data(contentsOf: status) else { return nil }
         let dec = JSONDecoder(); dec.dateDecodingStrategy = .iso8601
@@ -157,3 +150,47 @@ public enum Paths {
     }
     #endif
 }
+
+#if SERVICE || CHECK
+struct ServiceConfig {
+    private(set) var value = FanConfig()
+    private(set) var modified: Date?
+    private var readFailed = false
+
+    static func modificationDate(at file: URL = Paths.config) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+    }
+
+    mutating func reload(at file: URL = Paths.config, log: (String) -> Void) {
+        let date = Self.modificationDate(at: file)
+        if let date, date == modified { return }
+        guard let date, let decoded = Paths.loadConfig(at: file),
+              Self.modificationDate(at: file) == date else {
+            modified = nil
+            value = FanConfig()
+            if !readFailed { log("Configuration unavailable or invalid, disabling control") }
+            readFailed = true
+            return
+        }
+        modified = date
+        value = decoded
+        readFailed = false
+        log("config loaded: enabled=\(value.enabled) source=\(value.source.rawValue) points=\(value.points.count)")
+    }
+}
+
+extension Paths {
+    static func loadConfig(at file: URL = config) -> FanConfig? {
+        let fd = open(file.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        let limit = 65536
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_size > 0, info.st_size <= limit else { return nil }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard let data = try? handle.read(upToCount: limit + 1), data.count == info.st_size else { return nil }
+        return try? JSONDecoder().decode(FanConfig.self, from: data)
+    }
+}
+#endif

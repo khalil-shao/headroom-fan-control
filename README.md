@@ -17,7 +17,7 @@ Headroom is an open-source menu bar fan controller for Apple Silicon Macs.
 
 ## Hardware and status
 
-**Experimental release for Apple Silicon and macOS 14+.** Headroom 2.3 checks hardware capabilities at installation. Any fan-equipped Apple Silicon Mac can try the read-only check. Open the app to monitor available sensors even if fan control is unavailable.
+**Experimental release for Apple Silicon and macOS 14+.** Headroom checks hardware capabilities at installation. Any fan-equipped Apple Silicon Mac can try the read-only check. Open the app to monitor available sensors even if fan control is unavailable.
 
 | Mac | Fan control | Return to macOS |
 | --- | --- | --- |
@@ -65,7 +65,7 @@ Run `./Tools/package.sh` after building to create the DMG in `build/`.
 
 1. Run `./build/fancurved sensors` to inspect temperatures and fan limits. Check that all fans report plausible minimum and maximum speeds. Quit other fan controllers.
 2. For a **fresh installation**, review [the installer](install-service.sh) and run `sudo ./install-service.sh`. This installs a root launch daemon for fan writes and starts in **System Auto**. The installer stops if it detects existing FanCurve files or a running service.
-3. Headroom 2.3 requires the matching service to verify fan response and handoff. If upgrading from FanCurve or an earlier Headroom service, see [service replacement](docs/Service.md) before installation.
+3. Headroom requires the matching service to verify fan response and handoff. If upgrading from FanCurve or an earlier Headroom service, see [service replacement](docs/Service.md) before installation.
 4. Open `build/Headroom.app`. Click **Fan Status** to check the service and each fan. A fresh install preselects the **Balanced** curve and **Smart** temperature source. Preview the curve, then click **Apply Curve** to start control.
 
 When the curve first takes control, the service checks each fan’s mode, target and measured RPM. It briefly returns control to macOS to verify handoff when temperatures allow. A failed control check triggers a handoff and pauses manual writes. Check **Fan Status**, then select **System Auto** to reset the failure before trying again. [Verification details](docs/Service.md)
