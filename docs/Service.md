@@ -32,9 +32,9 @@ Headroom uses the same file locations and launchd label as FanCurve. Use the Hea
 
 Headroom 沿用 FanCurve 的文件位置与服务名。应用、服务和曲线需要配套使用。升级时，在旧应用选择系统自动，核对所有风扇都已交还系统。备份配置后退出旧应用，按原项目说明卸载旧服务，移走旧配置目录后再运行安装脚本。
 
-For each fan, the target is `min + (max − min) × percent / 100`, rounded to the nearest RPM. A point with `"percent": null` requests system control. The first numeric point defines the start temperature. After activation, the controller holds the minimum speed through a 3°C cooldown band. Critical temperature immediately requests every fan’s maximum. Invalid readings or a failed write trigger a handoff to macOS.
+For each fan, the target is `min + (max − min) × percent / 100`, rounded to the nearest RPM. A point with `"percent": null` requests system control. The first numeric point defines the start temperature. After activation, the controller holds the minimum speed through a 3°C cooldown band. Temperature smoothing defaults to 9 s (editable 1–12 s; rising time constant is 1/3 of cooling) and start delay defaults to 10 s (editable 0–20 s, evaluated on the 2 s daemon tick). Existing configurations with legacy values up to 20 s smoothing or 60 s start delay remain active until that slider is adjusted and applied. Critical temperature immediately requests every fan’s maximum. Invalid readings or a failed write trigger a handoff to macOS.
 
-每只风扇的目标转速为 `最低转速 +（最高转速 − 最低转速）× 百分比 / 100`，四舍五入到整数 RPM。曲线中的 `"percent": null` 表示系统自动。首个数值点决定启动温度。启动后降温时，在启动温度以下 3°C 范围内保持最低转速。达到紧急温度会立即请求各风扇全速。读数异常或写入失败时，服务会尝试交还系统控制。
+每只风扇的目标转速为 `最低转速 +（最高转速 − 最低转速）× 百分比 / 100`，四舍五入到整数 RPM。曲线中的 `"percent": null` 表示系统自动。首个数值点决定启动温度。启动后降温时，在启动温度以下 3°C 范围内保持最低转速。温度平滑默认 9 秒（界面可调 1–12 秒，升温时间常数为降温的 1/3），启动延迟默认 10 秒（界面可调 0–20 秒，按后台 2 秒采样周期判定）；已有配置中旧版遗留的较大数值（平滑 ≤ 20 秒、延迟 ≤ 60 秒）会继续保留并生效，直到在界面中调整对应滑块并应用。达到紧急温度会立即请求各风扇全速。读数异常或写入失败时，服务会尝试交还系统控制。
 
 | Component · 组件 | Location · 位置 |
 | --- | --- |

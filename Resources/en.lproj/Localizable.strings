@@ -62,6 +62,9 @@
 "紧急全速温度（°C）" = "Full-speed threshold (°C)";
 "平滑时间越长，转速变化越缓。升温响应比降温快。" = "Longer smoothing times soften speed changes. Fans respond faster to rising temperatures.";
 "持续超过启动温度多久后开始接管。" = "Time above the start threshold before fan control takes over.";
+"%@ 秒" = "%@ s";
+"当前保留旧版配置（%@ 秒）。调整滑块后将限制在 %d–%d 秒。" = "Keeping a legacy setting (%@ s). Adjusting this slider clamps it to %d–%d s.";
+"%@ 秒（旧版配置，超出 %d 秒上限）" = "%@ s (legacy setting above %d s limit)";
 "所有曲线模式下，CPU 或 GPU 的原始热点达到此值时立即全速。" = "In every curve mode, fans run at full speed as soon as a raw CPU or GPU hotspot reaches this temperature.";
 "还原" = "Revert";
 "应用曲线" = "Apply Curve";

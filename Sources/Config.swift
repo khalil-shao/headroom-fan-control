@@ -28,23 +28,32 @@ public struct CurvePoint: Codable, Hashable {
 }
 
 public struct FanConfig: Codable, Equatable {
+    public static let defaultSmoothing: Double = 9
+    public static let defaultSpinUpDelay: Double = 10
+    public static let smoothingRange: ClosedRange<Double> = 1...12
+    public static let spinUpDelayRange: ClosedRange<Double> = 0...20
+    public static let legacySmoothingRange: ClosedRange<Double> = 1...20
+    public static let legacySpinUpDelayRange: ClosedRange<Double> = 0...60
+
     /// false = macOS controls the fans (daemon hands control back).
     public var enabled: Bool = false
     public var source: TempSource = .smart
     public var points: [CurvePoint] = []
     /// Seconds of exponential smoothing on the temperature, so fans don't spike on short bursts.
-    public var smoothing: Double = 6
+    public var smoothing: Double = FanConfig.defaultSmoothing
     /// Above this temperature fans always go to max, regardless of the curve.
     public var criticalTemp: Double = 95
     /// Idle fans only start once the curve has asked for them continuously this long (seconds),
     /// so short bursts (app launches, page loads) don't wake them. Critical temps bypass it.
-    public var spinUpDelay: Double = 15
+    public var spinUpDelay: Double = FanConfig.defaultSpinUpDelay
 
     public init() {}
 
     public var valid: Bool {
+        // Keep legacy upper bounds valid so existing config.json files keep loading and running.
         guard (2...61).contains(points.count), points.last?.percent == 100,
-              (1...20).contains(smoothing), (0...60).contains(spinUpDelay),
+              Self.legacySmoothingRange.contains(smoothing),
+              Self.legacySpinUpDelayRange.contains(spinUpDelay),
               (80...100).contains(criticalTemp) else { return false }
         var previousTemp = 29.0
         var previousPercent = -1.0

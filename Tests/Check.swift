@@ -32,18 +32,19 @@ private func checkController(_ config: FanConfig) {
     let warm = SampleHardware().sensorSnapshot()
     let hot = SensorSnapshot(cpuTemps: [58, 60], gpuTemps: [96])
     let missing = SensorSnapshot(cpuTemps: [], gpuTemps: [])
-    precondition(step(0, warm, using: config).action == .waitForSpinUp(remaining: 5))
+    precondition(step(0, warm, using: config).action == .waitForSpinUp(remaining: 10))
     precondition(step(2, hot, using: config).action == .setManual(targets: [5779, 6241], mode: "critical"))
     precondition(step(4, missing, using: config).action == .handBack(reason: nil))
     precondition(!controller.active)
-    precondition(step(6, warm, using: config).action == .waitForSpinUp(remaining: 5))
-    precondition(step(12, warm, using: config).status.mode == "curve")
+    precondition(step(6, warm, using: config).action == .waitForSpinUp(remaining: 10))
+    precondition(step(14, warm, using: config).action == .waitForSpinUp(remaining: 2))
+    precondition(step(16, warm, using: config).status.mode == "curve")
     controller.reset(clearSmoothing: true)
-    precondition(step(30, warm, using: config).action == .waitForSpinUp(remaining: 5))
-    precondition(step(33, warm, using: config).action == .waitForSpinUp(remaining: 2))
+    precondition(step(30, warm, using: config).action == .waitForSpinUp(remaining: 10))
+    precondition(step(33, warm, using: config).action == .waitForSpinUp(remaining: 7))
     controller.reset(clearSmoothing: true)
     precondition(controller.smoothedPrimary == nil && controller.smoothedHotspot == nil)
-    precondition(step(40, warm, using: config).action == .waitForSpinUp(remaining: 5))
+    precondition(step(40, warm, using: config).action == .waitForSpinUp(remaining: 10))
     for source in [TempSource.cpuAvg, .cpuMax, .gpuMax] {
         var curve = config
         curve.source = source
@@ -54,7 +55,7 @@ private func checkController(_ config: FanConfig) {
     print("PASS: monotonic spin-up, interrupted warmup and critical protection across sources")
     var automatic = config
     automatic.enabled = false
-    precondition(step(14, hot, using: automatic).status.mode == "auto" && !controller.active)
+    precondition(step(42, hot, using: automatic).status.mode == "auto" && !controller.active)
     var direct = config
     direct.spinUpDelay = 0
     direct.smoothing = 1
@@ -73,15 +74,59 @@ private func checkController(_ config: FanConfig) {
     precondition(targets([], 60, direct).isEmpty)
     let broken = Fan(id: 1, actual: 0, target: 0, min: 0, max: 0, manual: false)
     precondition(targets([pair[0], broken], 60, direct).isEmpty)
-    precondition(step(16, SensorSnapshot(cpuTemps: [46], gpuTemps: []), using: direct).status.targets == [1650, 1695])
-    precondition(step(18, SensorSnapshot(cpuTemps: [42], gpuTemps: []), using: direct).status.targets == [1200, 1200])
-    precondition(step(20, SensorSnapshot(cpuTemps: [38], gpuTemps: []), using: direct).status.mode == "auto")
+    precondition(step(44, SensorSnapshot(cpuTemps: [46], gpuTemps: []), using: direct).status.targets == [1650, 1695])
+    precondition(step(46, SensorSnapshot(cpuTemps: [42], gpuTemps: []), using: direct).status.targets == [1200, 1200])
+    precondition(step(48, SensorSnapshot(cpuTemps: [38], gpuTemps: []), using: direct).status.mode == "auto")
+    // Verify default smoothing (9 s) + spinUpDelay (10 s) filters a single 2 s 40→60→40 °C spike.
+    var spikeLoop = FanController()
+    let cool = SensorSnapshot(cpuTemps: [40], gpuTemps: [40])
+    let pulse = SensorSnapshot(cpuTemps: [60], gpuTemps: [60])
+    _ = spikeLoop.step(config: config, snapshot: cool, fans: pair, now: start, uptime: 0)
+    precondition(spikeLoop.step(config: config, snapshot: pulse, fans: pair, now: start.addingTimeInterval(2), uptime: 2).action == .waitForSpinUp(remaining: 10))
+    for offset in [4.0, 6.0, 8.0, 10.0] {
+        guard case .waitForSpinUp = spikeLoop.step(config: config, snapshot: cool, fans: pair, now: start.addingTimeInterval(offset), uptime: offset).action else {
+            fatalError("Expected spin-up wait during decaying spike tail")
+        }
+    }
+    guard case .handBack = spikeLoop.step(config: config, snapshot: cool, fans: pair, now: start.addingTimeInterval(12), uptime: 12).action else {
+        fatalError("Expected short spike to reset before waking fans")
+    }
+    precondition(!spikeLoop.active)
+    // Verify sustained 40→46 °C load starts once 10 s of continuous demand elapses, and 20 s max works.
+    var sustained = FanController()
+    let mild = SensorSnapshot(cpuTemps: [46], gpuTemps: [46])
+    _ = sustained.step(config: config, snapshot: cool, fans: pair, now: start, uptime: 0)
+    _ = sustained.step(config: config, snapshot: mild, fans: pair, now: start.addingTimeInterval(2), uptime: 2)
+    precondition(sustained.step(config: config, snapshot: mild, fans: pair, now: start.addingTimeInterval(4), uptime: 4).action == .waitForSpinUp(remaining: 10))
+    precondition(sustained.step(config: config, snapshot: mild, fans: pair, now: start.addingTimeInterval(14), uptime: 14).status.mode == "curve")
+    var maxDelay = config
+    maxDelay.spinUpDelay = FanConfig.spinUpDelayRange.upperBound
+    var maxLoop = FanController()
+    precondition(maxLoop.step(config: maxDelay, snapshot: warm, fans: pair, now: start, uptime: 0).action == .waitForSpinUp(remaining: 20))
+    precondition(maxLoop.step(config: maxDelay, snapshot: warm, fans: pair, now: start.addingTimeInterval(18), uptime: 18).action == .waitForSpinUp(remaining: 2))
+    precondition(maxLoop.step(config: maxDelay, snapshot: warm, fans: pair, now: start.addingTimeInterval(20), uptime: 20).status.mode == "curve")
+    // Verify legacy spinUpDelay (45 s) is honored intact by the controller without clamping to 20 s.
+    var legacyDelay = config
+    legacyDelay.spinUpDelay = 45
+    var legacyLoop = FanController()
+    precondition(legacyLoop.step(config: legacyDelay, snapshot: warm, fans: pair, now: start, uptime: 0).action == .waitForSpinUp(remaining: 45))
+    precondition(legacyLoop.step(config: legacyDelay, snapshot: warm, fans: pair, now: start.addingTimeInterval(44), uptime: 44).action == .waitForSpinUp(remaining: 1))
+    precondition(legacyLoop.step(config: legacyDelay, snapshot: warm, fans: pair, now: start.addingTimeInterval(46), uptime: 46).status.mode == "curve")
+    // Verify 4 s ControlRecovery settle followed by 10 s default spin-up delay (total 14 s).
+    var combinedRecovery = ControlRecovery()
+    var combinedLoop = FanController()
+    combinedRecovery.settle(now: 100)
+    precondition(combinedRecovery.waiting(now: 103, critical: false))
+    precondition(!combinedRecovery.waiting(now: 104, critical: false))
+    precondition(combinedLoop.step(config: config, snapshot: warm, fans: pair, now: start.addingTimeInterval(104), uptime: 104).action == .waitForSpinUp(remaining: 10))
+    precondition(combinedLoop.step(config: config, snapshot: warm, fans: pair, now: start.addingTimeInterval(112), uptime: 112).action == .waitForSpinUp(remaining: 2))
+    precondition(combinedLoop.step(config: config, snapshot: warm, fans: pair, now: start.addingTimeInterval(114), uptime: 114).status.mode == "curve")
     direct.points = Library.profiles(saved: [:])["smart-full"]!
     precondition(targets(pair, 30, direct) == [5779, 6241])
     direct.points[0].percent = 101
     precondition(targets(pair, 60, direct).isEmpty)
     print("PASS: independent fan limits, single and triple fans, automatic region and hysteresis")
-    print("PASS: spin-up delay, raw GPU hotspot, sensor loss and system handoff")
+    print("PASS: spin-up delay, spike filtering, raw GPU hotspot, sensor loss and system handoff")
 }
 
 private func checkCompatibility() {
@@ -256,7 +301,11 @@ func runChecks(_ panel: Panel) {
         print("PASS: session lock, heartbeat timeout, quit and relaunch")
         let defaultsJSON = try Data(contentsOf: URL(fileURLWithPath: "Service/default.json"))
         var actual = try JSONDecoder().decode(FanConfig.self, from: defaultsJSON)
+        let freshDefault = FanConfig()
         precondition(!actual.enabled && actual.source == .smart)
+        precondition(actual.smoothing == FanConfig.defaultSmoothing && actual.smoothing == 9)
+        precondition(actual.spinUpDelay == FanConfig.defaultSpinUpDelay && actual.spinUpDelay == 10)
+        precondition(freshDefault.smoothing == actual.smoothing && freshDefault.spinUpDelay == actual.spinUpDelay)
         precondition(panel.graph.curve.source == .smart)
         precondition(actual.valid)
         precondition(actual.points == Library.profiles(saved: [:])["smart-balanced"])
@@ -411,6 +460,8 @@ func runChecks(_ panel: Panel) {
         precondition(g.curve.valid)
         g.curve.move(g.curve.points.count-1,to:100,percent:nil)
         precondition(g.curve.points.last?.percent == 100)
+        precondition(panel.smooth.minValue == 1 && panel.smooth.maxValue == 12)
+        precondition(panel.delay.minValue == 0 && panel.delay.maxValue == 20)
         panel.delay.doubleValue = 7.2
         panel.changeOptions(panel.delay)
         precondition(panel.delayValue.stringValue == "7 秒")
@@ -427,6 +478,100 @@ func runChecks(_ panel: Panel) {
         panel.apply()
         let after = try panel.store.read()
         precondition(after.spinUpDelay == 7)
+        // Verify legacy config values (13–20 s smoothing, 21–60 s spinUpDelay) stay valid, readable,
+        // conflict-checked, and only clamp when the user explicitly adjusts that control.
+        let legacyFile = SampleHardware.directory.appendingPathComponent("legacy.json")
+        let legacyStore = ConfigStore(file: legacyFile)
+        var legacyConfig = actual
+        legacyConfig.smoothing = 18
+        legacyConfig.spinUpDelay = 45
+        precondition(legacyConfig.valid)
+        try JSONEncoder().encode(legacyConfig).write(to: legacyFile)
+        let readLegacy = try legacyStore.read()
+        precondition(readLegacy.smoothing == 18 && readLegacy.spinUpDelay == 45)
+        var legacyMax = legacyConfig
+        legacyMax.smoothing = 20
+        legacyMax.spinUpDelay = 60
+        precondition(legacyMax.valid)
+        try legacyStore.commit(legacyMax, replacing: readLegacy)
+        let savedLegacyMax = try legacyStore.read()
+        precondition(savedLegacyMax == legacyMax)
+        // External edit from 45 → 50 must still fail optimistic concurrency check.
+        var externalLegacy = legacyConfig
+        externalLegacy.spinUpDelay = 50
+        try JSONEncoder().encode(externalLegacy).write(to: legacyFile)
+        do {
+            try legacyStore.commit(legacyMax, replacing: legacyConfig)
+            fatalError("Legacy conflict missed")
+        } catch StoreError.changed {}
+        // Values beyond legacy bounds must still be rejected.
+        for bad in [(0.0, 10.0), (21.0, 10.0), (9.0, -1.0), (9.0, 61.0)] {
+            var invalid = actual
+            invalid.smoothing = bad.0
+            invalid.spinUpDelay = bad.1
+            precondition(!invalid.valid)
+            try JSONEncoder().encode(invalid).write(to: legacyFile)
+            do {
+                _ = try legacyStore.read()
+                fatalError("Out-of-bounds legacy config accepted")
+            } catch StoreError.unsupported {}
+        }
+        // Verify UI keeps legacy values intact until adjusted, clamps thumb, highlights label, and supports undo.
+        try JSONEncoder().encode(legacyConfig).write(to: panel.store.file)
+        panel.reload()
+        precondition(!panel.dirty && panel.loaded == legacyConfig)
+        precondition(panel.smooth.doubleValue == 12 && panel.smoothValue.stringValue == "18 秒" && panel.smoothValue.textColor == .systemOrange)
+        precondition(panel.delay.doubleValue == 20 && panel.delayValue.stringValue == "45 秒" && panel.delayValue.textColor == .systemOrange)
+        precondition(panel.delay.toolTip?.contains("45") == true && panel.smooth.toolTip?.contains("18") == true)
+        precondition((panel.delay.accessibilityValue() as? String)?.contains("45 秒") == true)
+        // Live language switch updates legacy labels, tooltips, and accessibility without marking dirty.
+        panel.setLanguage(.english)
+        precondition(!panel.dirty && panel.delayValue.stringValue == "45 s" && panel.smoothValue.stringValue == "18 s")
+        precondition(panel.delay.toolTip?.contains("45 s") == true && panel.delay.toolTip?.contains("0–20 s") == true)
+        precondition((panel.delay.accessibilityValue() as? String) == "45 s (legacy setting above 20 s limit)")
+        panel.setLanguage(.chinese)
+        precondition(!panel.dirty && panel.delayValue.stringValue == "45 秒" && panel.smoothValue.stringValue == "18 秒")
+        // Fractional legacy values (12.4, 12.6, 20.4) must display exact trimmed decimals, never "12 秒 (超出 12 秒上限)".
+        var fractionalLegacy = legacyConfig
+        fractionalLegacy.smoothing = 12.4
+        fractionalLegacy.spinUpDelay = 20.4
+        try JSONEncoder().encode(fractionalLegacy).write(to: panel.store.file)
+        panel.reload()
+        precondition(panel.smoothValue.stringValue == "12.4 秒" && panel.smoothValue.textColor == .systemOrange)
+        precondition(panel.delayValue.stringValue == "20.4 秒" && panel.delayValue.textColor == .systemOrange)
+        precondition((panel.smooth.accessibilityValue() as? String) == "12.4 秒（旧版配置，超出 12 秒上限）")
+        fractionalLegacy.smoothing = 12.6
+        try JSONEncoder().encode(fractionalLegacy).write(to: panel.store.file)
+        panel.reload()
+        precondition(panel.smoothValue.stringValue == "12.6 秒")
+        // Reload integer legacy config (18 / 45) for unrelated toggle and keyboard arrow tests.
+        try JSONEncoder().encode(legacyConfig).write(to: panel.store.file)
+        panel.reload()
+        // Unrelated edit (toggle mode) preserves both legacy values on disk.
+        panel.mode.selectedSegment = 0
+        panel.toggleMode()
+        let toggledLegacy = try panel.store.read()
+        precondition(!toggledLegacy.enabled && toggledLegacy.smoothing == 18 && toggledLegacy.spinUpDelay == 45)
+        // Keyboard arrow keys on a clamped legacy slider clamp into 0–20 while keeping smoothing at 18, and undo restores 45.
+        func keyEvent(_ keyCode: UInt16) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                             windowNumber: panel.window.windowNumber, context: nil,
+                             characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode)!
+        }
+        panel.delay.keyDown(with: keyEvent(124)) // Right arrow at clamped top → 20
+        precondition(panel.dirty && g.curve.spinUpDelay == 20 && g.curve.smoothing == 18)
+        precondition(panel.delayValue.stringValue == "20 秒" && panel.delayValue.textColor == .labelColor)
+        precondition(panel.smoothValue.stringValue == "18 秒" && panel.smoothValue.textColor == .systemOrange)
+        panel.undoEdit()
+        precondition(!panel.dirty && g.curve.spinUpDelay == 45 && panel.delayValue.stringValue == "45 秒")
+        panel.delay.keyDown(with: keyEvent(123)) // Left arrow from clamped 20 → 19
+        precondition(panel.dirty && g.curve.spinUpDelay == 19 && g.curve.smoothing == 18)
+        panel.undoEdit()
+        precondition(!panel.dirty && g.curve.spinUpDelay == 45 && panel.delayValue.stringValue == "45 秒")
+        // Restore expected store state before continuing downstream checks.
+        try JSONEncoder().encode(after).write(to: panel.store.file)
+        panel.reload()
+        print("PASS: legacy smoothing/spinUpDelay compatibility, bounds, conflict check and UI clamping")
         do {
             try panel.store.commit(auto,replacing:quiet)
             fatalError("Stale write accepted")

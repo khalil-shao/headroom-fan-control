@@ -299,11 +299,12 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         put(pointHelp,487,483,137,21)
         for (i, option) in [(smooth, smoothValue, tr("温度平滑")), (delay, delayValue, tr("启动延迟"))].enumerated() {
             let (slider, value, title) = option
+            let range = slider === smooth ? FanConfig.smoothingRange : FanConfig.spinUpDelayRange
             let x = 22 + CGFloat(i) * 224
             label(title, x, 512, 135)
             put(value, x + 138, 511, 56, 21)
-            slider.minValue = slider === smooth ? 1 : 0
-            slider.maxValue = slider === smooth ? 20 : 60
+            slider.minValue = range.lowerBound
+            slider.maxValue = range.upperBound
             slider.isContinuous = true
             slider.target = self
             slider.action = #selector(changeOptions(_:))
@@ -406,11 +407,11 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         speed.toolTip = speed.isEnabled ? tr("输入 0 交还系统控制") : tr("高温端点使用各风扇最高转速")
         removeButton.isEnabled = c.points.count > 2 && percentage.isEnabled
         source.selectItem(withTitle: c.source.label)
-        smooth.doubleValue = c.smoothing
-        delay.doubleValue = c.spinUpDelay
+        syncSecondsOption(smooth, smoothValue, value: c.smoothing, range: FanConfig.smoothingRange,
+                          baseTip: tr("平滑时间越长，转速变化越缓。升温响应比降温快。"))
+        syncSecondsOption(delay, delayValue, value: c.spinUpDelay, range: FanConfig.spinUpDelayRange,
+                          baseTip: tr("持续超过启动温度多久后开始接管。"))
         critical.doubleValue = c.criticalTemp
-        smoothValue.stringValue = tr("%d 秒", Int(c.smoothing))
-        delayValue.stringValue = tr("%d 秒", Int(c.spinUpDelay))
         criticalValue.stringValue = "\(Int(c.criticalTemp)) °C"
         profile.removeAllItems()
         let match = editingName.flatMap { profiles[$0] == c.points ? $0 : nil } ?? matching(c)
@@ -616,9 +617,41 @@ final class Panel: NSObject, NSApplicationDelegate, NSTextFieldDelegate, NSWindo
         graph.selected = points.firstIndex { $0.temp >= 65 } ?? 0
         sync()
     }
+    private static func formattedSeconds(_ value: Double) -> String {
+        if value.rounded() == value { return String(Int(value)) }
+        let trimmed = String(format: "%.3f", value)
+            .replacingOccurrences(of: #"\.?0+$"#, with: "", options: .regularExpression)
+        return Double(trimmed) == value ? trimmed : String(value)
+    }
+
+    private func syncSecondsOption(_ slider: SecondsSlider, _ label: NSTextField, value: Double,
+                                   range: ClosedRange<Double>, baseTip: String) {
+        let text = Self.formattedSeconds(value)
+        let legacy = !range.contains(value)
+        slider.doubleValue = min(range.upperBound, max(range.lowerBound, value))
+        label.stringValue = tr("%@ 秒", text)
+        label.textColor = legacy ? .systemOrange : .labelColor
+        let tip = legacy
+            ? tr("当前保留旧版配置（%@ 秒）。调整滑块后将限制在 %d–%d 秒。",
+                 text, Int(range.lowerBound), Int(range.upperBound))
+            : baseTip
+        slider.toolTip = tip
+        label.toolTip = tip
+        slider.setAccessibilityValue(legacy
+            ? tr("%@ 秒（旧版配置，超出 %d 秒上限）", text, Int(range.upperBound))
+            : label.stringValue)
+    }
+
     @objc func changeOptions(_ sender: NSControl) {
         var draft = graph.curve
-        let value = sender.doubleValue.rounded()
+        let value: Double
+        if let slider = sender as? NSSlider {
+            value = min(slider.maxValue, max(slider.minValue, slider.doubleValue.rounded()))
+        } else if let stepper = sender as? NSStepper {
+            value = min(stepper.maxValue, max(stepper.minValue, stepper.doubleValue.rounded()))
+        } else {
+            value = sender.doubleValue.rounded()
+        }
         sender.doubleValue = value
         if sender === smooth { draft.smoothing = value }
         else if sender === delay { draft.spinUpDelay = value }
