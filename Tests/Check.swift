@@ -75,7 +75,7 @@ private func checkController(_ config: FanConfig) {
     let broken = Fan(id: 1, actual: 0, target: 0, min: 0, max: 0, manual: false)
     precondition(targets([pair[0], broken], 60, direct).isEmpty)
     precondition(step(44, SensorSnapshot(cpuTemps: [46], gpuTemps: []), using: direct).status.targets == [1650, 1695])
-    precondition(step(46, SensorSnapshot(cpuTemps: [42], gpuTemps: []), using: direct).status.targets == [1200, 1200])
+    precondition(step(46, SensorSnapshot(cpuTemps: [42], gpuTemps: []), using: direct).status.targets == [1559, 1595])
     precondition(step(48, SensorSnapshot(cpuTemps: [38], gpuTemps: []), using: direct).status.mode == "auto")
     // Verify default smoothing (9 s) + spinUpDelay (10 s) filters a single 2 s 40→60→40 °C spike.
     var spikeLoop = FanController()
@@ -127,6 +127,49 @@ private func checkController(_ config: FanConfig) {
     precondition(targets(pair, 60, direct).isEmpty)
     print("PASS: independent fan limits, single and triple fans, automatic region and hysteresis")
     print("PASS: spin-up delay, spike filtering, raw GPU hotspot, sensor loss and system handoff")
+}
+
+private func checkRateLimits() {
+    var controller = FanController()
+    var curve = FanConfig()
+    curve.enabled = true
+    curve.spinUpDelay = 0
+    curve.source = .cpuAvg
+    let fans = [Fan(id: 0, actual: 1700, target: 1700, min: 1200, max: 3200, manual: true),
+                Fan(id: 1, actual: 2000, target: 2000, min: 1000, max: 5000, manual: true)]
+
+    // Hold CPU demand on a flat segment and vary only the raw GPU hotspot.
+    func step(_ uptime: Double, _ hotspot: Double, _ demand: Double) -> DaemonStatus {
+        curve.points = [CurvePoint(temp: 30, percent: demand), CurvePoint(temp: 70, percent: demand),
+                        CurvePoint(temp: 90, percent: 100)]
+        let snapshot = SensorSnapshot(cpuTemps: [60], gpuTemps: [hotspot])
+        let decision = controller.step(config: curve, snapshot: snapshot, fans: fans, uptime: uptime)
+        let status = decision.status
+        precondition(decision.action == .setManual(targets: status.targets, mode: status.mode))
+        precondition(status.targets == fans.map { $0.rpm(at: status.percent!) })
+        return status
+    }
+
+    precondition(step(0, 70, 25).targets == [1700, 2000])
+    precondition(step(2, 79.9, 90).targets == [1760, 2120])
+    precondition(step(4, 80, 90).targets == [1850, 2300])
+    precondition(step(6, 85, 90).targets == [1970, 2540])
+    precondition(step(6, 89, 90).targets == [1970, 2540])
+    precondition(step(6.5, 89, 90).targets == [2000, 2600])
+    precondition(step(20, 89.9, 90).targets == [2120, 2840])
+    precondition(step(22, 90, 90).targets == [3000, 4600])
+    precondition(step(24, 90, 10).targets == [2900, 4400])
+    precondition(step(26, 85, 10).targets == [2830, 4260])
+    precondition(step(28, 80, 10).targets == [2780, 4160])
+    precondition(step(30, 70, 78).targets == [2760, 4120])
+    curve.criticalTemp = 84
+    let critical = step(31, 84, 10)
+    precondition(critical.mode == "critical" && critical.targets == [3200, 5000])
+    precondition(step(33, 70, 10).targets == [3150, 4900])
+    controller.reset()
+    precondition(step(34, 70, 10).targets == [1400, 1400])
+    precondition(step(35, 70, 100).targets == [3200, 5000])
+    print("PASS: RPM ramps, raw hotspot bands, retry timing, critical cooling and reset")
 }
 
 private func checkCompatibility() {
@@ -321,6 +364,7 @@ func runChecks(_ panel: Panel) {
         }
         print("PASS: standalone helper English fallback")
         checkController(actual)
+        checkRateLimits()
         checkCompatibility()
         panel.showEditor()
         let g = panel.graph
