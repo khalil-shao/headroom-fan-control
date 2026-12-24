@@ -120,6 +120,7 @@ public struct FanController {
     public internal(set) var active = false
     private var wantedSince: TimeInterval?
     private var lastSource: TempSource?
+    private var lastOutput: (percent: Double, uptime: TimeInterval)?
 
     public init(interval: Double = 2.0, hysteresis: Double = 3.0) {
         self.interval = interval
@@ -133,6 +134,7 @@ public struct FanController {
         }
         active = false
         wantedSince = nil
+        lastOutput = nil
     }
 
     static func isCritical(snapshot: SensorSnapshot, config: FanConfig) -> Bool {
@@ -145,6 +147,27 @@ public struct FanController {
         let tau = max(smoothing, 0.1) / (raw > (previous ?? raw) ? 3 : 1)
         let alpha = 1 - exp(-interval / tau)
         return previous.map { $0 + alpha * (raw - $0) } ?? raw
+    }
+
+    private func limitedPercent(_ requested: Double, hotspot: Double, fans: [Fan], uptime: TimeInterval) -> Double {
+        guard let lastOutput else { return requested }
+        let rising = requested > lastOutput.percent
+        let rpmPerSecond: Double
+        switch hotspot {
+        case 90...:
+            if rising { return requested }
+            rpmPerSecond = 100
+        case 85...: rpmPerSecond = rising ? 120 : 70
+        case 80...: rpmPerSecond = rising ? 90 : 50
+        default: rpmPerSecond = rising ? 60 : 50
+        }
+
+        // Keep one percentage across fans. The widest RPM range sets the pace.
+        let span = fans.reduce(0.0) { max($0, $1.max - $1.min) }
+        // An immediate retry gets no extra step. A delayed tick gets at most one.
+        let elapsed = min(interval, max(0, uptime - lastOutput.uptime))
+        let change = rpmPerSecond * elapsed * 100 / span
+        return min(lastOutput.percent + change, max(lastOutput.percent - change, requested))
     }
 
     public mutating func step(
@@ -227,6 +250,7 @@ public struct FanController {
             let targets = fans.map(\.max)
             active = true
             wantedSince = nil
+            lastOutput = (100, uptime)
             let msg = wasActive ? nil : String(format: "critical %.1f °C → fans max", rawCritical)
             return Decision(
                 action: .setManual(targets: targets, mode: "critical"),
@@ -249,9 +273,11 @@ public struct FanController {
             )
         }
 
-        // During cooldown the hysteresis band holds each fan at its minimum.
-        let percent = rawTarget ?? 0
-        let targets = fans.map { $0.rpm(at: percent) }
+        // In the cooldown band, ramp toward the minimum until handoff.
+        // An explicit constant full-speed curve takes effect as soon as startup allows.
+        let percent = config.points.first?.percent == 100 ? 100 : limitedPercent(
+            rawTarget ?? 0, hotspot: snapshot.hottest ?? rawDisplay, fans: fans, uptime: uptime
+        )
         var spinUpLog: String?
         if !active {
             let since = wantedSince ?? uptime
@@ -276,6 +302,8 @@ public struct FanController {
 
         active = true
         wantedSince = nil
+        lastOutput = (percent, uptime)
+        let targets = fans.map { $0.rpm(at: percent) }
         return Decision(
             action: .setManual(targets: targets, mode: "curve"),
             status: DaemonStatus(updated: now, temp: rawDisplay, smoothedTemp: smoothedDisplay, percent: percent, targets: targets, mode: "curve", message: nil),

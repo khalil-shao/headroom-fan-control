@@ -223,7 +223,8 @@ func tick() {
                              percent: nil, targets: [], mode: "auto", message: "Waiting for system control"), clientActive: true)
         return
     }
-    let wasActive = controller.active
+    let previousController = controller
+    let wasActive = previousController.active
     let decision = controller.step(config: config, snapshot: snapshot, fans: fans)
     var status = decision.status
     switch decision.action {
@@ -289,6 +290,10 @@ func tick() {
         } catch is CancellationError {
             if cancelled { return } // The queued sleep or signal handler owns handoff.
             if stale && AppSession.isActive() {
+                // Retry from the last completed ramp step. Some fans may already
+                // be manual, so the retry must still hand them back if needed.
+                controller = previousController
+                controller.active = true
                 feedback = FanFeedback()
                 controlQueue.async { tick() }
             } else {
