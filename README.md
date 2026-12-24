@@ -46,7 +46,7 @@ Want to test your Mac? Follow the [hardware testing guide](docs/HardwareTesting.
 
 2. On supported Macs, quit other fan controllers and choose **Install Service** to authorize fan control. The service starts in **System Auto**. Choose **Monitoring only** to skip installation. To install later, right-click the menu bar icon and choose **Install Fan Service…**.
 
-Updating the app keeps the existing background service. To enable smoother fan speed changes in 2.4.0, follow the [service replacement guide](docs/Service.md) and install the bundled service.
+Updating the app keeps the existing background service. To enable smoother fan speed changes in 0.2.4, follow the [service replacement guide](docs/Service.md) and install the bundled service.
 
 ## Build and test
 

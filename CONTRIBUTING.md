@@ -26,4 +26,4 @@ In a pull request, include the behavior change, checks run, and which hardware p
 
 Pushes to `main` and pull requests run checks. To publish, update `CFBundleShortVersionString` and increment `CFBundleVersion` in `Info.plist`. Commit bilingual notes in `docs/releases/vX.Y.Z.md` alongside the version change. Push the matching `vX.Y.Z` tag on that commit to test, build and publish the DMG, SHA-256 checksum and notes.
 
-推送 `main` 或提交 PR 会触发检查。发版时，在 `Info.plist` 更新版本号并递增构建号，一起提交中英文说明（[示例](docs/releases/v2.4.0.md)）。在该提交上创建并推送对应的 `vX.Y.Z` 标签，检查通过后会自动发布 DMG、SHA-256 校验文件和说明。
+推送 `main` 或提交 PR 会触发检查。发版时，在 `Info.plist` 更新版本号并递增构建号，一起提交中英文说明（[示例](docs/releases/v0.2.4.md)）。在该提交上创建并推送对应的 `vX.Y.Z` 标签，检查通过后会自动发布 DMG、SHA-256 校验文件和说明。
