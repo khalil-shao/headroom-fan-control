@@ -28,6 +28,10 @@ Before sleep the service requests automatic control and discards previous sample
 
 ## Compatibility · 兼容性
 
+If you installed the DMG in Applications, use `/Applications/Headroom.app/Contents/Helpers/fancurved sensors` for the `./build/fancurved sensors` checks below. Keep the app in Applications until you finish the checks.
+
+通过 DMG 安装到「应用程序」的用户，请将下文的 `./build/fancurved sensors` 换成 `/Applications/Headroom.app/Contents/Helpers/fancurved sensors`。完成检测后再移除旧版应用。
+
 Headroom uses the same file locations and launchd label as FanCurve. Use the Headroom service, app and curves together. For an upgrade, first select System Auto in the old app and verify that every fan has returned to automatic control. Back up your configuration, quit the old app and remove its service using its own removal instructions. Move the old configuration directory to a backup before running the fresh installer.
 
 Headroom 沿用 FanCurve 的文件位置与服务名。应用、服务和曲线需要配套使用。升级时，在旧应用选择系统自动，核对所有风扇都已交还系统。备份配置后退出旧应用，按原项目说明卸载旧服务，移走旧配置目录后再运行安装脚本。
@@ -68,9 +72,9 @@ launchctl print system/local.fancurve.daemon
 
 ## Removal · 卸载
 
-Choose **System Auto** and wait until all fans show **System** in Fan Status. Disable **Open at Login** if enabled. Quit Headroom and move the app to the Trash. If the service predates Headroom or is shared, leave it installed and use its original maintenance instructions.
+Choose **System Auto** and wait until all fans show **System** in Fan Status. Disable **Open at Login** if enabled. Quit Headroom. If the service predates Headroom or is shared, leave it installed and use its original maintenance instructions.
 
-先选择「系统自动」，等「风扇状态」中所有风扇均显示「系统」。如已启用「登录时启动」，先关闭它。退出 Headroom，将应用移入废纸篓。若服务来自原有安装或仍与其他应用共用，请保留服务，按原项目说明维护。
+先选择「系统自动」，等「风扇状态」中所有风扇均显示「系统」。如已启用「登录时启动」，先关闭它。退出 Headroom。若服务来自原有安装或仍与其他应用共用，请保留服务，按原项目说明维护。
 
 **Only for a dedicated service installed with this repository.** Stop it first. Continue only after a successful stop and a sensor check showing `auto` for all fans.
 
@@ -89,3 +93,7 @@ Remove the two installed files. The last command moves the shared configuration 
 sudo rm /Library/LaunchDaemons/local.fancurve.daemon.plist /Library/PrivilegedHelperTools/fancurved
 sudo mv -n "/Library/Application Support/FanCurve" "/Library/Application Support/FanCurve.backup-$(date +%Y%m%d-%H%M%S)"
 ```
+
+For an upgrade, replace the app in Applications, open the new version, install its bundled service and reapply your curve. For removal, move Headroom to the Trash.
+
+升级时，替换「应用程序」中的 Headroom，打开新版应用，安装自带的服务并重新应用曲线。若要卸载，将 Headroom 移入废纸篓。
